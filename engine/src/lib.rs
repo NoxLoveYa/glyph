@@ -10,7 +10,7 @@ pub mod render;
 pub use error::Error;
 
 /// Pixels in sRGB with straight alpha, row by row without padding.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
