@@ -471,6 +471,7 @@ impl Renderer {
 mod tests {
     use std::{
         pin::pin,
+        sync::LazyLock,
         task::{Context, Poll, Waker},
     };
 
@@ -486,15 +487,20 @@ mod tests {
         }
     }
 
-    /// On a device as weak as the one the window gives, with an atlas whose characters are blocks of ink.
-    fn renderer(characters: &str) -> Renderer {
+    /// One device for all tests, as weak as the one the window gives.
+    // Devices made side by side deadlock Windows' loader while the drivers load.
+    static GPU: LazyLock<(wgpu::Device, wgpu::Queue)> = LazyLock::new(|| {
         let adapter = now(wgpu::Instance::default().request_adapter(&Default::default())).expect("a graphics card");
-        let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
+        now(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
-        .expect("a device");
-        let mut renderer = Renderer::new(&device, &queue);
+        .expect("a device")
+    });
+
+    /// With an atlas whose characters are blocks of ink.
+    fn renderer(characters: &str) -> Renderer {
+        let mut renderer = Renderer::new(&GPU.0, &GPU.1);
         renderer.set_atlas(&blocks(characters));
         renderer
     }
