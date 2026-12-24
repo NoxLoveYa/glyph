@@ -26,6 +26,9 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `app/src/looks.rs` | The looks that come with Glyph, and "Surprise me" |
 | `app/src/shots.rs` | Debug builds: photographs the window from inside, by the script named in `GLYPH_SHOTS` |
 | `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `compare.slint` and `crop.slint` what lies over it, `player.slint` the row under it for what moves, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `state.slint` what both sides share |
+| `installer/` | The setup: the installer window of `native-ui-kit` around Inno Setup. `app.iss` holds what is Glyph's own |
+| `ci/ffmpeg/`, `.github/workflows/ffmpeg.yml` | The `ffmpeg.exe` that ships: built from pinned sources, static, GPL-3.0 |
+| `scripts/release.ps1`, `scripts/third-party.ps1` | The files of a release; `THIRD-PARTY.md` from `about.toml` and `about.hbs` |
 
 ## Contract
 
@@ -199,4 +202,24 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 1. Pictures: open or drop, style live, save as PNG, copy as text.
 2. Video and webcam: play, scrub, loop, save as MP4 with its sound or as GIF. Characters hold steady between frames.
 3. Effects, more styles and colours, saved looks as cards.
-4. Settings, FFmpeg in the package, licences.
+4. Settings, FFmpeg in the package, licences, the setup and the zip: 0.1.0.
+
+## FFmpeg
+
+- `ci/ffmpeg/versions.env` pins every source and tool; the workflow `ffmpeg` builds them and gives `ffmpeg.exe`, its
+  sources as one archive, `BUILD-INFO.txt` and the licence texts. All of FFmpeg's own decoders, demuxers, parsers and
+  filters are in it, with x264, dav1d and zlib, dshow and Media Foundation; no network, nothing from the build machine.
+- It is a program of its own beside `glyph.exe` and is never linked, so Glyph stays MIT or Apache 2.0. Whoever gets the
+  exe must be able to get its sources: the archive is published with every release.
+- To test it: put it beside the test program as `target\debug\deps\ffmpeg.exe`, set `GLYPH_TEST_MAKER` to the full path
+  of a full FFmpeg, which makes the files it can't write, and run `cargo test -p engine media::`. Remove the copy after.
+
+## Making a release
+
+1. The version is in `Cargo.toml` (`[workspace.package]`) and `installer/app.iss`; say in `CHANGELOG.md` what changed.
+2. After a change to the dependencies run `scripts\third-party.ps1` and commit `THIRD-PARTY.md`.
+3. Take FFmpeg from the last run of the workflow `ffmpeg` on the commit, or start one:
+   `gh workflow run ffmpeg --ref main`, then `gh run download <id> -n ffmpeg -D <new folder>`.
+4. In a checkout without changes: `scripts\release.ps1 -Ffmpeg <that folder>`. It leaves the setup, the zip, the FFmpeg
+   sources and `SHA256SUMS` in `target\dist\<version>`, and fails if a program holds a path of the PC that built it.
+5. Publish them by hand as the release `v<version>`. The script publishes nothing.
