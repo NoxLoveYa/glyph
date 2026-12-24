@@ -253,8 +253,10 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                     if let Some(tools) = worker.tools(&job) {
                         worker.recording = Arc::downgrade(&job);
                         let tell = tell.clone();
+                        // Copied on this thread, before another look can be followed.
+                        let asked = job.view();
                         std::thread::spawn(move || {
-                            let saved = save::record(&tools, &frames, &job, &|now| tell(Event::Progress(now)));
+                            let saved = save::record(&tools, &frames, &job, asked, &|now| tell(Event::Progress(now)));
                             tell(Event::Saved(job.path.clone(), saved));
                         });
                     }

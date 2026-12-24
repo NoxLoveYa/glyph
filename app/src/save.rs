@@ -79,7 +79,7 @@ impl Job {
         self.stopped.store(true, Ordering::SeqCst);
     }
 
-    fn view(&self) -> (Look, Turn) {
+    pub fn view(&self) -> (Look, Turn) {
         self.view.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
@@ -195,15 +195,16 @@ pub fn save(tools: &Tools, order: &Order, job: &Job, tell: &(impl Fn(Progress) +
     movie.finish()
 }
 
-/// Goes on until no more frames can come. They have the seconds they came at.
+/// Goes on until no more frames can come. They have the seconds they came at. The size is that of `asked`, the view
+/// there was when it was asked for; it is drawn with the look that is followed.
 pub fn record(
     tools: &Tools,
     frames: &Receiver<(f64, Arc<Frame>)>,
     job: &Job,
+    (look, turn): (Look, Turn),
     tell: &impl Fn(Progress),
 ) -> Result<Saved, Error> {
     let Ok((seconds, mut frame)) = frames.recv() else { return Ok(Saved::Cancelled) };
-    let (look, turn) = job.view();
     let size = job.grid(tools, &look, turn.size((frame.width, frame.height)))?.size();
     let rate = if job.gif() { GIF_RATE } else { RECORDED_RATE };
     let mut movie = Movie::record(&job.path, size, rate)?;
@@ -408,16 +409,20 @@ mod tests {
         let turn = Turn { crop: Crop { right: 0.5, ..Crop::default() }, ..Turn::default() };
         let look = Look { columns: 40, ..Look::default() };
         *job.view.lock().unwrap() = (look.clone(), turn);
+        // Another look before the camera's first frame is drawn with, but the size is that of the one asked with.
+        let asked = job.grid(&tools, &look, turn.size((320, 180))).unwrap();
+        job.follow(&Look { columns: 100, ..look.clone() });
         let (send, frames) = sync_channel(3);
         for seconds in [0.0, 0.5, 1.0] {
             let frame = Frame { width: 320, height: 180, rgba: vec![200; 320 * 180 * 4] };
             send.send((seconds, Arc::new(frame))).unwrap();
         }
         drop(send);
-        let gone = Look { font: Font::File(folder.join("gone.ttf")), ..look };
-        assert_eq!(record(&tools, &frames, &job, &|_| job.follow(&gone)).unwrap(), Saved::Whole);
+        let gone = Look { font: Font::File(folder.join("gone.ttf")), ..look.clone() };
+        assert_eq!(record(&tools, &frames, &job, (look, turn), &|_| job.follow(&gone)).unwrap(), Saved::Whole);
         let recorded = clip(&job.path);
         assert!((recorded.duration.unwrap() - 31.0 / 30.0).abs() < 0.05, "{:?}", recorded.duration);
+        assert_eq!((recorded.width, recorded.height), export::pixels(Format::Mp4, asked));
         assert!(recorded.width < recorded.height, "the half, not the whole: {}x{}", recorded.width, recorded.height);
         job.stop();
         job.follow(&Look::default());

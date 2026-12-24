@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
@@ -201,15 +201,19 @@ impl Movie {
 
     /// The end of a recording: from here on whatever fails, what there is of it stays in a file.
     fn keep(self, palette: &[u8], cut: bool, canceller: &Canceller) -> Result<Saved, Error> {
-        if cut && !has_pictures(&self.made) {
+        // Without a cut FFmpeg has ended well with every frame in the file.
+        let pictures = if cut { has_pictures(ffmpeg(), &self.made) } else { Some(true) };
+        if pictures == Some(false) {
             return Err(unsaved("writing failed before a picture was on the disk"));
         }
-        let done = if self.gif { self.draw_gif(palette, canceller) } else { self.remux(canceller) };
+        // One that couldn't be looked into stays as it is: nothing is made of it, and it goes over no file.
+        let done = pictures
+            .and_then(|_| if self.gif { self.draw_gif(palette, canceller) } else { self.remux(canceller) }.ok());
         let (file, target, over) = match done {
-            Ok(done) => (done, self.path.clone(), true),
+            Some(done) => (done, self.path.clone(), true),
             // What it was written to has all the pictures. Of a GIF that is a large video, not to be put over anything.
-            Err(_) if self.gif => (self.made, self.path.with_extension("mkv"), false),
-            Err(_) => (self.made, self.path.clone(), true),
+            None if self.gif => (self.made, self.path.with_extension("mkv"), false),
+            None => (self.made, self.path.clone(), pictures.is_some()),
         };
         let at = file.keep(&target, over);
         Ok(match at {
@@ -307,13 +311,19 @@ impl Movie {
     }
 }
 
-/// Whether a file that was being written when something failed got as far as a picture.
-fn has_pictures(made: &Temporary) -> bool {
-    let mut command = ffmpeg();
-    command.args(["-protocol_whitelist", "file", "-i"]).arg(made.url()).stdin(Stdio::null());
-    command.args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"]);
-    let output = Cancellers::default().output(&mut command);
-    output.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).lines().any(|line| line.starts_with("0,")))
+/// Whether a file that was being written when something failed got as far as a picture. `None` where that couldn't be
+/// found out: it is `Some(false)` only of an empty file, or one FFmpeg read without a complaint and found none in.
+fn has_pictures(mut ffmpeg: Command, made: &Temporary) -> Option<bool> {
+    if std::fs::metadata(made.path()).is_ok_and(|file| file.len() == 0) {
+        return Some(false);
+    }
+    ffmpeg.args(["-protocol_whitelist", "file", "-i"]).arg(made.url()).stdin(Stdio::null());
+    ffmpeg.args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"]);
+    let output = Cancellers::default().output(&mut ffmpeg).ok()?;
+    if String::from_utf8_lossy(&output.stdout).lines().any(|line| line.starts_with("0,")) {
+        return Some(true);
+    }
+    (output.status.success() && output.stderr.is_empty()).then_some(false)
 }
 
 /// RGB to what every player takes, said to be BT.709 so that colours stay. An odd side gets one more line, a copy of
@@ -511,6 +521,50 @@ mod tests {
             assert!((100..=400).contains(&count), "{name}: {count}");
         }
         assert_eq!(folder.names(), ["cut.gif", "cut.mp4"]);
+    }
+
+    #[test]
+    fn a_recording_that_cannot_be_looked_into_is_kept_and_goes_over_nothing() {
+        let folder = Folder::new("unreadable");
+        for name in ["out.mp4", "out.gif", "out.mkv"] {
+            std::fs::write(folder.0.join(name), b"old").unwrap();
+        }
+        for (name, kept) in [("out.mp4", "out 2.mp4"), ("out.gif", "out 2.mkv")] {
+            let mut movie = Movie::record(&folder.0.join(name), (64, 48), (25, 1)).unwrap();
+            movie.write(&flat(0, (64, 48))).unwrap();
+            let ffmpeg = movie.canceller();
+            ffmpeg.child().kill().unwrap();
+            ffmpeg.child().wait().unwrap();
+            assert!(movie.write(&flat(1, (64, 48))).is_err());
+            // FFmpeg can't read this, so it can't tell that there is nothing in it.
+            std::fs::write(movie.made.path(), b"footage").unwrap();
+            let kept = folder.0.join(kept);
+            assert_eq!(movie.finish().unwrap(), Saved::Cut(kept.clone()), "{name}");
+            assert_eq!(std::fs::read(kept).unwrap(), b"footage", "{name}");
+            assert_eq!(std::fs::read(folder.0.join(name)).unwrap(), b"old", "{name}");
+        }
+        assert_eq!(folder.names(), ["out 2.mkv", "out 2.mp4", "out.gif", "out.mkv", "out.mp4"]);
+    }
+
+    #[test]
+    fn only_a_file_that_proves_empty_has_no_picture() {
+        let folder = Folder::new("looked-into");
+        let fragments = ["-movflags", "+empty_moov+default_base_moof", "-frag_duration", "1000000"];
+        let source = ["-f", "lavfi", "-i", "testsrc2=s=64x48:d=1", "-pix_fmt", "yuv420p"];
+        let whole = std::fs::read(folder.make("whole.mp4", &[&source[..], &fragments].concat())).unwrap();
+        let first = whole.windows(4).position(|name| name == b"moof").unwrap() - 4;
+        let made = Temporary::beside(&folder.0.join("part.mp4")).unwrap();
+        let gone = || Command::new(folder.0.join("gone.exe"));
+        let look = |bytes: &[u8], program: Command| {
+            std::fs::write(made.path(), bytes).unwrap();
+            has_pictures(program, &made)
+        };
+        assert_eq!(look(&whole, gone()), None, "FFmpeg can't be started");
+        assert_eq!(look(b"footage", ffmpeg()), None, "a file FFmpeg can't read");
+        assert_eq!(look(&whole[..first + 1000], ffmpeg()), None, "one it complains about");
+        assert_eq!(look(&whole, ffmpeg()), Some(true));
+        assert_eq!(look(&whole[..first], ffmpeg()), Some(false), "a header and nothing after it");
+        assert_eq!(look(b"", gone()), Some(false), "nothing at all");
     }
 
     #[test]
