@@ -31,8 +31,73 @@ pub fn built_in() -> Vec<Named> {
     };
     vec![
         look("Full colour", plain()),
+        look(
+            "Night lights",
+            Look { line_height: 0.8, exposure: 0.5, contrast: 0.25, ground: [6, 6, 16], glow: 0.8, ..plain() },
+        ),
         look("Sunset dots", Look { columns: 130, style: Style::Dots, contrast: 0.1, ..palette("Sunset") }),
+        look(
+            "Videotape",
+            Look {
+                columns: 180,
+                style: Style::Shading,
+                font: font("IBM Plex Mono"),
+                line_height: 0.7,
+                exposure: 1.0,
+                contrast: 0.1,
+                ground: [22, 20, 32],
+                glow: 0.2,
+                scanlines: 0.3,
+                grain: 0.45,
+                shift: 0.8,
+                ..plain()
+            },
+        ),
+        look(
+            "Night vision",
+            Look {
+                columns: 130,
+                style: Style::Dots,
+                exposure: 0.3,
+                contrast: 0.1,
+                ink: Ink::Scale(vec![[20, 120, 50], [190, 255, 170]]),
+                ground: [2, 14, 6],
+                glow: 0.5,
+                scanlines: 0.5,
+                grain: 0.6,
+                ..plain()
+            },
+        ),
         look("Neon blocks", Look { columns: 110, style: Style::Blocks, exposure: 0.3, ..palette("Neon") }),
+        look(
+            "Old film",
+            Look {
+                columns: 200,
+                style: Style::Shading,
+                line_height: 0.7,
+                exposure: 0.9,
+                contrast: 0.15,
+                ink: Ink::Scale(vec![[110, 103, 92], [250, 243, 226]]),
+                ground: [20, 18, 16],
+                glow: 0.2,
+                grain: 0.8,
+                ..plain()
+            },
+        ),
+        look(
+            "Amber terminal",
+            Look {
+                style: Style::Shading,
+                font: font("VT323"),
+                line_height: 0.8,
+                contrast: 0.25,
+                ink: Ink::One([255, 176, 32]),
+                ground: [18, 9, 1],
+                glow: 0.6,
+                scanlines: 0.7,
+                ..plain()
+            },
+        ),
         look(
             "Colour dots",
             Look { columns: 130, style: Style::Dots, exposure: 0.4, contrast: 0.15, ground: [0, 0, 0], ..plain() },
@@ -55,18 +120,6 @@ pub fn built_in() -> Vec<Named> {
                 line_height: 0.8,
                 exposure: 0.6,
                 ground: [0, 0, 0],
-                ..plain()
-            },
-        ),
-        look(
-            "Amber terminal",
-            Look {
-                style: Style::Shading,
-                font: font("VT323"),
-                line_height: 0.8,
-                contrast: 0.1,
-                ink: Ink::One([255, 176, 32]),
-                ground: [22, 12, 2],
                 ..plain()
             },
         ),
@@ -103,10 +156,11 @@ pub fn built_in() -> Vec<Named> {
             "Pink neon",
             Look {
                 line_height: 0.8,
-                exposure: 0.6,
-                contrast: 0.1,
-                ink: Ink::One([255, 150, 200]),
-                ground: [42, 13, 46],
+                exposure: 0.3,
+                contrast: 0.25,
+                ink: Ink::One([255, 130, 195]),
+                ground: [20, 5, 30],
+                glow: 0.7,
                 ..plain()
             },
         ),
@@ -158,6 +212,16 @@ const COLOURS: [(Option<[u8; 3]>, [u8; 3], bool); 14] = [
     (Some([24, 48, 120]), [240, 240, 236], true),
     (Some([128, 24, 44]), [250, 232, 226], true),
 ];
+/// Glow, scanlines, grain and shift that go together. The first two do little on a light ground.
+const EFFECTS: [[f32; 4]; 7] = [
+    [0.6, 0.0, 0.0, 0.0],
+    [0.5, 0.6, 0.0, 0.0],
+    [0.0, 0.6, 0.0, 0.0],
+    [0.3, 0.0, 0.6, 0.0],
+    [0.0, 0.0, 0.6, 0.0],
+    [0.0, 0.0, 0.0, 0.4],
+    [0.0, 0.0, 0.5, 0.3],
+];
 const FONTS: [&str; 5] = ["JetBrains Mono", "IBM Plex Mono", "Space Mono", "VT323", "Press Start 2P"];
 
 /// Another look than `now`, by chance.
@@ -183,6 +247,11 @@ pub fn surprise(now: &Look) -> Look {
             (ink.map_or(Ink::Picture, Ink::One), ground, light)
         };
         let family = FONTS[below(FONTS.len())];
+        let [glow, scanlines, grain, shift] = match (below(3), light) {
+            (0, false) => EFFECTS[below(7)],
+            (0, true) => EFFECTS[4 + below(3)],
+            _ => [0.0; 4],
+        };
         let look = Look {
             columns: match style {
                 Style::Dots | Style::Blocks => [90, 110, 130][below(3)],
@@ -198,6 +267,10 @@ pub fn surprise(now: &Look) -> Look {
             invert: light,
             ink,
             ground,
+            glow,
+            scanlines,
+            grain,
+            shift,
             ..Look::default()
         };
         // A font alone is no other look where dots and blocks are drawn without one.
