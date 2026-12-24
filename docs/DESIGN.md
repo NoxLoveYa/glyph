@@ -228,8 +228,9 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 
 1. The version is in `Cargo.toml` (`[workspace.package]`) and `installer/app.iss`; say in `CHANGELOG.md` what changed.
 2. After a change to the dependencies run `scripts\third-party.ps1` and commit `THIRD-PARTY.md`.
-3. Take FFmpeg from the last run of the workflow `ffmpeg` on the commit, or start one:
-   `gh workflow run ffmpeg --ref main`, then `gh run download <id> -n ffmpeg -D <new folder>`.
-4. In a checkout without changes: `scripts\release.ps1 -Ffmpeg <that folder>`. It leaves the setup, the zip, the FFmpeg
-   sources and `SHA256SUMS` in `target\dist\<version>`, and fails if a program holds a path of the PC that built it.
-5. Publish them by hand as the release `v<version>`. The script publishes nothing.
+3. In a checkout without changes, with `gh` logged in: `scripts\release.ps1`. It takes FFmpeg from the newest run of the
+   workflow `ffmpeg` that built it with the same `ci/ffmpeg` and workflow (`-Run <id>` names one;
+   `gh workflow run ffmpeg --ref main` starts one, and a run keeps its files for 90 days). It leaves the setup, the zip,
+   the FFmpeg sources and `SHA256SUMS` in `target\dist\<version>`, and fails if a program holds a path of the PC that
+   built it.
+4. Publish them by hand as the release `v<version>`. The script publishes nothing.
