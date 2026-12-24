@@ -15,6 +15,7 @@ use engine::{
     grid::Grid,
     look::{Font, Ink, Look, Style},
     media::{Media, Video, read_picture},
+    palettes::PALETTES,
 };
 use slint::{
     Color, ComponentHandle, Global, Image, LogicalSize, Model, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel,
@@ -50,6 +51,8 @@ const MOST_RECENT: usize = 10;
 const RECENT_SIDE: u32 = 400;
 /// The empty edge around a picture that is cropped, as a part of the lower side of the stage: room to grab the frame.
 const CROP_EDGE: u32 = 24;
+/// `Studio.ink-kind` for a palette.
+const PALETTE: i32 = 2;
 const TWICE: Duration = Duration::from_millis(400);
 const SETTINGS: &str = "settings.json";
 const LOOKS: &str = "looks.json";
@@ -83,8 +86,12 @@ struct State {
     looks: Vec<Named>,
     /// The size of their cards in pixels.
     card: (u32, u32),
+    /// No control keeps it.
     font: Font,
-    /// The last one that could be drawn with.
+    /// A palette brings its ground, and whether light and dark are swapped for it. These wait on the other side: those from
+    /// before the palette while there is one, and those of the palette chosen last while there is none.
+    other_ground: (Color, bool),
+    /// The last font that could be drawn with.
     good_font: Font,
     turn: Turn,
     /// While it is chosen: on the picture as it is turned, and where it was when it was grabbed.
@@ -142,6 +149,7 @@ impl App {
                 looks: own.into_iter().chain(looks::built_in()).collect(),
                 card: (0, 0),
                 font: left.settings.look.font.clone(),
+                other_ground: (rgb(PALETTES[0].ground), PALETTES[0].light),
                 good_font: Look::default().font,
                 turn: Turn::default(),
                 crop: Crop::default(),
@@ -173,6 +181,7 @@ impl App {
             }
         });
         let settings = app.state().left.settings.clone();
+        app.with(|studio| show_palette(studio, &PALETTES[0].ink(), PALETTES[0].ground));
         app.write(&settings);
         app.list_fonts();
         app.list_looks();
@@ -339,7 +348,7 @@ impl App {
                 // The full screen shows the same drawing, only larger.
                 state.choose_columns |= state.stage != stage && !studio.get_full();
                 state.stage = stage;
-                let mut look = look(studio, state.font.clone());
+                let mut look = look(studio, &state.font);
                 look.columns = studio.get_columns().round() as u32;
                 if studio.get_cropping() {
                     let edge = 2 * (stage.0.min(stage.1) / CROP_EDGE);
@@ -372,7 +381,7 @@ impl App {
     pub fn settled(&self, control: &str) {
         self.with(|studio| {
             let mut state = self.state();
-            let now = Settings { look: look(studio, state.font.clone()), turn: state.turn };
+            let now = Settings { look: look(studio, &state.font), turn: state.turn };
             state.history.step(now, control, Instant::now());
         });
         self.changed();
@@ -423,6 +432,8 @@ impl App {
                 Style::Shape => 0,
                 Style::Shading => 1,
                 Style::Edges => 2,
+                Style::Dots => 3,
+                Style::Blocks => 4,
             });
             let set = SETS.iter().position(|set| *set == look.characters);
             studio.set_characters(set.unwrap_or(SETS.len()) as i32);
@@ -433,16 +444,63 @@ impl App {
             studio.set_exposure(look.exposure);
             studio.set_contrast(look.contrast);
             studio.set_gamma(look.gamma);
+            studio.set_dithering(look.dithering);
+            let kind = match &look.ink {
+                Ink::Picture => 0,
+                Ink::One(ink) => {
+                    studio.set_ink(rgb(*ink));
+                    1
+                }
+                Ink::Scale(_) | Ink::Nearest(_) => {
+                    show_palette(studio, &look.ink, look.ground);
+                    PALETTE
+                }
+            };
+            self.set_ink_kind(studio, kind);
             studio.set_invert(look.invert);
-            studio.set_one_colour(look.ink != Ink::Picture);
-            let colour = |[r, g, b]: [u8; 3]| Color::from_rgb_u8(r, g, b);
-            if let Ink::One(ink) = look.ink {
-                studio.set_ink(colour(ink));
-            }
-            studio.set_ground(colour(look.ground));
+            studio.set_ground(rgb(look.ground));
         });
         self.mark_font();
         self.edited();
+    }
+
+    /// A palette and what is no palette each keep a ground of their own, so that going back leaves nothing unreadable.
+    fn set_ink_kind(&self, studio: &Studio, kind: i32) {
+        if (studio.get_ink_kind() == PALETTE) != (kind == PALETTE) {
+            let now = (studio.get_ground(), studio.get_invert());
+            let (ground, invert) = std::mem::replace(&mut self.state().other_ground, now);
+            studio.set_ground(ground);
+            studio.set_invert(invert);
+        }
+        studio.set_ink_kind(kind);
+    }
+
+    pub fn pick_ink(&self, kind: i32) {
+        self.with(|studio| {
+            self.set_ink_kind(studio, kind);
+            let bright = |c: Color| {
+                (2126 * u32::from(c.red()) + 7152 * u32::from(c.green()) + 722 * u32::from(c.blue())) / 10000
+            };
+            let ground = bright(studio.get_ground());
+            // The ink may be from a look with quite another ground.
+            if kind == 1 && bright(studio.get_ink()).abs_diff(ground) < 64 {
+                studio.set_ink(rgb(if ground < 128 { [246, 243, 238] } else { [12, 11, 10] }));
+            }
+        });
+        self.edited();
+        self.settled("");
+    }
+
+    pub fn pick_palette(&self, i: usize) {
+        let Some(palette) = PALETTES.get(i) else { return };
+        self.with(|studio| {
+            show_palette(studio, &palette.ink(), palette.ground);
+            self.set_ink_kind(studio, PALETTE);
+            studio.set_ground(rgb(palette.ground));
+            studio.set_invert(palette.light);
+        });
+        self.edited();
+        self.settled("");
     }
 
     /// A slider is pressed: whether it was a moment ago too.
@@ -550,7 +608,7 @@ impl App {
                     }
                 })
                 .collect();
-            studio.set_looks(cards(studio.get_looks(), tiles));
+            studio.set_looks(renewed(studio.get_looks(), tiles));
         });
         self.with(|studio| self.mark_look(studio));
         self.draw_cards();
@@ -558,7 +616,7 @@ impl App {
 
     fn mark_look(&self, studio: &Studio) {
         let state = self.state();
-        let now = look(studio, state.font.clone());
+        let now = look(studio, &state.font);
         studio.set_look_in_use(row(state.looks.iter().position(|named| named.look == now)));
     }
 
@@ -720,7 +778,7 @@ impl App {
         }
         window.set_file_rows(ModelRc::new(VecModel::from(rows)));
         let studio = Studio::get(&window);
-        studio.set_recents(cards(studio.get_recents(), tiles));
+        studio.set_recents(renewed(studio.get_recents(), tiles));
     }
 
     /// Not on every step of a slider or of a window that is moved.
@@ -1067,14 +1125,14 @@ fn recent(path: &Path) -> Tile {
     Tile { name: name(path), path: path.to_string_lossy().as_ref().into(), ..Default::default() }
 }
 
-/// The same cards with what is new on them, so that one of them keeps the focus; others if there are more or fewer.
-fn cards(before: ModelRc<Tile>, tiles: Vec<Tile>) -> ModelRc<Tile> {
-    if before.row_count() != tiles.len() {
-        return ModelRc::new(VecModel::from(tiles));
+/// The same rows with what is new in them, so that one of them keeps the focus; others if there are more or fewer.
+fn renewed<T: Clone + PartialEq + 'static>(before: ModelRc<T>, rows: Vec<T>) -> ModelRc<T> {
+    if before.row_count() != rows.len() {
+        return ModelRc::new(VecModel::from(rows));
     }
-    for (i, tile) in tiles.into_iter().enumerate() {
-        if before.row_data(i).as_ref() != Some(&tile) {
-            before.set_row_data(i, tile);
+    for (i, row) in rows.into_iter().enumerate() {
+        if before.row_data(i).as_ref() != Some(&row) {
+            before.set_row_data(i, row);
         }
     }
     before
@@ -1084,9 +1142,56 @@ fn picture(frame: &Frame) -> Image {
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height))
 }
 
+fn rgb([r, g, b]: [u8; 3]) -> Color {
+    Color::from_rgb_u8(r, g, b)
+}
+
+/// Puts the colours of this ink in the window, which has no other place for them.
+fn show_palette(studio: &Studio, ink: &Ink, ground: [u8; 3]) {
+    let (Ink::Scale(colours) | Ink::Nearest(colours)) = ink else { return };
+    let mixed = matches!(ink, Ink::Scale(_));
+    let current = PALETTES.iter().position(|palette| palette.ink() == *ink);
+    studio.set_colours(ModelRc::new(VecModel::from_iter(colours.iter().map(|colour| rgb(*colour)))));
+    studio.set_mixed(mixed);
+    studio.set_palette(current.map_or("Its own colours", |i| PALETTES[i].name).into());
+    studio.set_palette_strip(strip(colours, mixed, ground));
+    let rows = PALETTES.iter().enumerate().map(|(i, palette)| MenuRow {
+        text: palette.name.into(),
+        picture: strip(palette.colours, palette.mixed, palette.ground),
+        checked: current == Some(i),
+        // Those that mix, then those that don't.
+        gap: i > 0 && palette.mixed != PALETTES[i - 1].mixed,
+        ..Default::default()
+    });
+    studio.set_palettes(renewed(studio.get_palettes(), rows.collect()));
+}
+
+/// The ground and the colours beside each other, one into the next if they mix.
+fn strip(colours: &[[u8; 3]], mixed: bool, ground: [u8; 3]) -> Image {
+    let mut stops = vec![ground];
+    stops.extend(colours.iter().filter(|colour| **colour != ground));
+    let width = 240;
+    let pixel = |x: usize| {
+        if !mixed {
+            return stops[x * stops.len() / width];
+        }
+        let place = x as f32 / (width - 1) as f32 * (stops.len() - 1) as f32;
+        let (from, to) = (stops[place as usize], stops[(place as usize + 1).min(stops.len() - 1)]);
+        std::array::from_fn(|i| (f32::from(from[i]) + (f32::from(to[i]) - f32::from(from[i])) * place.fract()) as u8)
+    };
+    let rgba = (0..width)
+        .flat_map(|x| {
+            let [r, g, b] = pixel(x);
+            [r, g, b, 255]
+        })
+        .collect();
+    picture(&Frame { width: width as u32, height: 1, rgba })
+}
+
 /// With 0 columns if they were not chosen by hand.
-fn look(studio: &Studio, font: Font) -> Look {
+fn look(studio: &Studio, font: &Font) -> Look {
     let rgb = |colour: Color| [colour.red(), colour.green(), colour.blue()];
+    let colours = || studio.get_colours().iter().map(rgb).collect();
     let own = studio.get_own();
     let characters = match SETS.get(studio.get_characters().max(0) as usize) {
         Some(set) => set,
@@ -1099,22 +1204,32 @@ fn look(studio: &Studio, font: Font) -> Look {
         style: match studio.get_style() {
             0 => Style::Shape,
             1 => Style::Shading,
-            _ => Style::Edges,
+            2 => Style::Edges,
+            3 => Style::Dots,
+            _ => Style::Blocks,
         },
-        font,
+        font: font.clone(),
         characters: characters.into(),
         line_height: studio.get_line_height(),
         exposure: studio.get_exposure(),
         contrast: studio.get_contrast(),
         gamma: studio.get_gamma(),
         invert: studio.get_invert(),
-        ink: if studio.get_one_colour() { Ink::One(rgb(studio.get_ink())) } else { Ink::Picture },
+        dithering: studio.get_dithering(),
+        ink: match studio.get_ink_kind() {
+            0 => Ink::Picture,
+            1 => Ink::One(rgb(studio.get_ink())),
+            _ if studio.get_mixed() => Ink::Scale(colours()),
+            _ => Ink::Nearest(colours()),
+        },
         ground: rgb(studio.get_ground()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use slint::winit_030::winit::{event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows};
+
     use super::*;
 
     #[test]
@@ -1123,5 +1238,44 @@ mod tests {
         assert_eq!(on_screen((2000, 100, 1100, 700), &screens), (2000, 100, 1100, 700));
         assert_eq!(on_screen((-3000, 100, 1100, 700), &screens), (0, 100, 1100, 700));
         assert_eq!(on_screen((1500, 900, 3000, 700), &screens[..1]), (0, 380, 1920, 700));
+    }
+
+    #[test]
+    fn the_controls_keep_a_look_and_an_undo_gives_back_what_a_palette_took() {
+        // A window that is never shown.
+        let mut events = EventLoop::with_user_event();
+        events.with_any_thread(true);
+        assert!(nuk::install_backend_with(|selector| selector.with_winit_event_loop_builder(events)));
+        let window = MainWindow::new().unwrap();
+        let app = App::new(&window, &nuk::attach(&window));
+        let studio = Studio::get(&window);
+        let held = || look(&studio, &app.state().font);
+
+        let edited = Look { ink: Ink::Scale(vec![[1, 2, 3], [250, 0, 9]]), dithering: 0.35, ..Look::default() };
+        let palettes = PALETTES.iter().map(|palette| Look { ink: palette.ink(), ..Look::default() });
+        for look in looks::built_in().into_iter().map(|named| named.look).chain(palettes).chain([edited.clone()]) {
+            app.take(look.clone());
+            assert_eq!(held(), look);
+        }
+        assert_eq!(studio.get_palette(), "Its own colours");
+
+        // A light palette over a dark look, then another one.
+        let before = Look { ground: [1, 2, 3], ..Look::default() };
+        app.take(before.clone());
+        app.pick_palette(9);
+        app.pick_palette(0);
+        app.pick_ink(0);
+        assert_eq!(held(), before, "the ground and the swap from before the palettes");
+        app.undo();
+        app.undo();
+        let print = Look { ink: PALETTES[9].ink(), ground: PALETTES[9].ground, invert: true, ..before.clone() };
+        assert_eq!(held(), print);
+        app.undo();
+        assert_eq!(held(), before);
+        app.undo();
+        assert_eq!(held(), edited);
+        app.redo();
+        app.redo();
+        assert_eq!(held(), print);
     }
 }

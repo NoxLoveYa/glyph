@@ -2,7 +2,10 @@
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 
-use engine::look::{Font, Ink, Look, Style};
+use engine::{
+    look::{Font, Ink, Look, Style},
+    palettes::PALETTES,
+};
 
 use crate::store::Named;
 
@@ -22,8 +25,27 @@ fn font(name: &str) -> Font {
 pub fn built_in() -> Vec<Named> {
     let plain = || Look { columns: 0, ..Look::default() };
     let look = |name: &str, look| Named { id: 0, name: name.into(), look };
+    let palette = |name: &str| {
+        let palette = PALETTES.iter().find(|palette| palette.name == name).expect("one of the palettes");
+        Look { ink: palette.ink(), ground: palette.ground, invert: palette.light, ..plain() }
+    };
     vec![
         look("Full colour", plain()),
+        look("Sunset dots", Look { columns: 130, style: Style::Dots, contrast: 0.1, ..palette("Sunset") }),
+        look("Neon blocks", Look { columns: 110, style: Style::Blocks, exposure: 0.3, ..palette("Neon") }),
+        look(
+            "Colour dots",
+            Look { columns: 130, style: Style::Dots, exposure: 0.4, contrast: 0.15, ground: [0, 0, 0], ..plain() },
+        ),
+        look(
+            "Handheld",
+            Look { columns: 120, style: Style::Blocks, exposure: 0.5, dithering: 1.0, ..palette("Green handheld") },
+        ),
+        look("Two colours", Look { columns: 130, style: Style::Blocks, exposure: 0.8, ..palette("Two-colour print") }),
+        look(
+            "White dots",
+            Look { columns: 130, style: Style::Dots, contrast: 0.1, ink: Ink::One([246, 243, 238]), ..plain() },
+        ),
         look(
             "Dense photo",
             Look {
@@ -71,6 +93,8 @@ pub fn built_in() -> Vec<Named> {
                 font: font("Press Start 2P"),
                 characters: SETS[1].into(),
                 exposure: 0.7,
+                // So few characters are clean areas; blended they are specks.
+                dithering: 0.0,
                 ground: [16, 14, 32],
                 ..plain()
             },
@@ -95,6 +119,7 @@ pub fn built_in() -> Vec<Named> {
                 characters: " .:|/-\\_+=#".into(),
                 line_height: 0.7,
                 exposure: 0.3,
+                dithering: 0.0,
                 ink: Ink::One([224, 236, 255]),
                 ground: [18, 62, 140],
                 ..plain()
@@ -107,6 +132,7 @@ pub fn built_in() -> Vec<Named> {
                 characters: " .:0123456789".into(),
                 line_height: 0.8,
                 exposure: 0.4,
+                dithering: 0.4,
                 ink: Ink::One([72, 240, 120]),
                 ground: [2, 14, 6],
                 ..plain()
@@ -114,6 +140,7 @@ pub fn built_in() -> Vec<Named> {
         ),
     ]
 }
+
 /// Parts that go together whatever is drawn. The last value says that the ground is light.
 const COLOURS: [(Option<[u8; 3]>, [u8; 3], bool); 14] = [
     (None, [12, 11, 10], false),
@@ -137,20 +164,44 @@ const FONTS: [&str; 5] = ["JetBrains Mono", "IBM Plex Mono", "Space Mono", "VT32
 pub fn surprise(now: &Look) -> Look {
     let below = |n: usize| (RandomState::new().build_hasher().finish() % n as u64) as usize;
     loop {
-        let (ink, ground, light) = COLOURS[below(COLOURS.len())];
+        let style = [
+            Style::Shape,
+            Style::Shape,
+            Style::Shading,
+            Style::Edges,
+            Style::Dots,
+            Style::Dots,
+            Style::Blocks,
+            Style::Blocks,
+        ][below(8)];
+        let palette = &PALETTES[below(PALETTES.len())];
+        // A few colours that don't mix need the full areas of blocks.
+        let (ink, ground, light) = if below(2) == 0 && (palette.mixed || style == Style::Blocks) {
+            (palette.ink(), palette.ground, palette.light)
+        } else {
+            let (ink, ground, light) = COLOURS[below(COLOURS.len())];
+            (ink.map_or(Ink::Picture, Ink::One), ground, light)
+        };
         let family = FONTS[below(FONTS.len())];
         let look = Look {
-            columns: if family == "Press Start 2P" { 64 } else { 0 },
-            style: [Style::Shape, Style::Shape, Style::Shading, Style::Edges][below(4)],
+            columns: match style {
+                Style::Dots | Style::Blocks => [90, 110, 130][below(3)],
+                _ if family == "Press Start 2P" => 64,
+                _ => 0,
+            },
+            style,
             font: font(family),
             characters: [SETS[0], SETS[0], SETS[1], SETS[2], SETS[3], SETS[4]][below(6)].into(),
             contrast: [0.0, 0.1, 0.2][below(3)],
+            // The dark colours of a palette are too dim for thin letters.
+            exposure: if style.uses_font() && matches!(ink, Ink::Scale(_)) { 0.6 } else { 0.0 },
             invert: light,
-            ink: ink.map_or(Ink::Picture, Ink::One),
+            ink,
             ground,
             ..Look::default()
         };
-        if (look.ground, &look.font) != (now.ground, &now.font) {
+        // A font alone is no other look where dots and blocks are drawn without one.
+        if look.ground != now.ground || (style.uses_font() && look.font != now.font) {
             return look;
         }
     }

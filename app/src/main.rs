@@ -66,6 +66,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let to = app.clone();
     studio.on_twice(move |slider| to.twice(slider));
     let to = app.clone();
+    studio.on_pick_ink(move |kind| to.pick_ink(kind));
+    let to = app.clone();
+    studio.on_pick_palette(move |i| to.pick_palette(i as usize));
+    let to = app.clone();
     studio.on_undo(move || to.undo());
     let to = app.clone();
     studio.on_redo(move || to.redo());

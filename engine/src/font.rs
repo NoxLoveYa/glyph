@@ -10,7 +10,9 @@ use swash::zeno::{Mask, Origin};
 use swash::{FontRef, NormalizedCoord};
 
 use crate::Error;
-use crate::look::{Font, Look};
+use crate::look::{Font, Look, Style};
+
+mod drawn;
 
 const BUNDLED: [(&str, &[u8]); 5] = [
     ("JetBrains Mono", include_bytes!("../fonts/JetBrainsMono.ttf")),
@@ -36,11 +38,12 @@ const TOO_LARGE: &str = "These characters are too large to draw. Use more column
 #[derive(Clone, Debug, PartialEq)]
 pub struct Atlas {
     pub cell: (u32, u32),
-    /// Least ink first; a space is always there; at most 256.
+    /// Least ink first; a space is always there; at most 256. Of dots and blocks, the place says which parts are lit.
     pub characters: Vec<char>,
     /// 0..=1 for each, 1 is the fullest of them.
     pub ink: Vec<f32>,
-    /// Ink in 2 columns x 3 rows, row by row, 1 is the fullest region.
+    /// Ink in 2 columns x 3 rows, row by row, 1 is the fullest region. Of blocks, the ink of the
+    /// four quarters; nothing for dots.
     pub shape: Vec<[f32; 6]>,
     /// Coverage, one cell under the other: cell.0 x cell.1 * len.
     pub pixels: Vec<u8>,
@@ -74,13 +77,22 @@ impl Fonts {
     }
 
     /// The height of a cell by its width.
-    pub fn aspect(&self, font: &Font, line_height: f32) -> Result<f32, Error> {
-        self.with_font(font, |face| Ok(Measures::of(face)?.aspect(line_height)))
+    pub fn aspect(&self, look: &Look) -> Result<f32, Error> {
+        if !look.style.uses_font() {
+            return Ok(drawn::ASPECT);
+        }
+        self.with_font(&look.font, |face| Ok(Measures::of(face)?.aspect(look.line_height)))
     }
 
-    /// Draws those of the look's characters that its font has, each in a cell of `cell` pixels.
+    /// Draws those of the look's characters that its font has, each in a cell of `cell` pixels; or what its style has
+    /// in their place.
     pub fn atlas(&self, look: &Look, cell: (u32, u32)) -> Result<Atlas, Error> {
-        self.with_font(&look.font, |face| draw(face, look, (cell.0.max(1), cell.1.max(1))))
+        let cell = (cell.0.max(1), cell.1.max(1));
+        match look.style {
+            Style::Dots => drawn::dots(cell),
+            Style::Blocks => drawn::blocks(cell),
+            _ => self.with_font(&look.font, |face| draw(face, look, cell)),
+        }
     }
 
     /// The most regular face of an installed family.
@@ -177,6 +189,15 @@ impl Measures {
     }
 }
 
+/// The pixels of one cell, if an atlas of `count` of them is not too large.
+fn area(cell: (u32, u32), count: usize) -> Result<usize, Error> {
+    let area = u64::from(cell.0).saturating_mul(u64::from(cell.1));
+    if area.saturating_mul(count as u64) > MOST_ATLAS_BYTES {
+        return Err(Error::new(TOO_LARGE, format!("cells of {}x{}", cell.0, cell.1)));
+    }
+    Ok(area as usize)
+}
+
 fn draw(face: FontRef, look: &Look, cell: (u32, u32)) -> Result<Atlas, Error> {
     let measures = Measures::of(face)?;
     let charmap = face.charmap();
@@ -185,10 +206,7 @@ fn draw(face: FontRef, look: &Look, cell: (u32, u32)) -> Result<Atlas, Error> {
     wanted.sort_unstable();
     wanted.dedup();
 
-    let area = u64::from(cell.0).saturating_mul(u64::from(cell.1));
-    if area.saturating_mul(wanted.len().min(MOST_CHARACTERS) as u64) > MOST_ATLAS_BYTES {
-        return Err(Error::new(TOO_LARGE, format!("cells of {}x{}", cell.0, cell.1)));
-    }
+    let area = area(cell, wanted.len().min(MOST_CHARACTERS))?;
 
     let mut context = ScaleContext::new();
     // Measured in a cell of its own, or the size drawn at would choose the characters.
@@ -218,7 +236,7 @@ fn draw(face: FontRef, look: &Look, cell: (u32, u32)) -> Result<Atlas, Error> {
     let fullest = drawn.last().map_or(0, |d| d.0).max(1) as f32;
     let densest = drawn.iter().flat_map(|d| d.2).fold(f32::MIN_POSITIVE, f32::max);
     let mut draw_into = rasterizer(&mut context, face, &measures, cell);
-    let mut buffer = vec![0; area as usize];
+    let mut buffer = vec![0; area];
     let mut pixels = Vec::with_capacity(buffer.len() * drawn.len());
     for &(_, c, _) in &drawn {
         draw_into(c, &mut buffer);
@@ -334,7 +352,8 @@ mod tests {
 
     #[test]
     fn a_cell_is_as_tall_as_the_font_says() {
-        let aspect = |name, line_height| bundled().aspect(&named(name), line_height).unwrap();
+        let aspect =
+            |name, line_height| bundled().aspect(&Look { font: named(name), line_height, ..Look::default() }).unwrap();
         assert_eq!((aspect("JetBrains Mono", 1.0), aspect("Press Start 2P", 1.5)), (2.2, 1.5));
     }
 
@@ -399,6 +418,6 @@ mod tests {
         font[start..start + length].fill(0);
         assert_eq!(load(&font).unwrap_err().message, BAD_FONT);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(bundled().aspect(&named("No such font"), 1.0).unwrap_err().message, NO_FONT);
+        assert_eq!(bundled().aspect(&asked(named("No such font"), "a")).unwrap_err().message, NO_FONT);
     }
 }

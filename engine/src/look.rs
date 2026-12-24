@@ -23,10 +23,16 @@ pub struct Look {
     pub gamma: f32,
     /// Dark parts get the full characters.
     pub invert: bool,
+    /// 0 to 1: how much neighbouring cells differ to blend one character, dot or colour into the next. At 0 each has
+    /// the nearest, which makes steps.
+    pub dithering: f32,
     pub ink: Ink,
     /// Behind the characters, sRGB.
     pub ground: [u8; 3],
 }
+
+/// The most colours of a palette; those after them are left out.
+pub const MOST_COLOURS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Style {
@@ -36,6 +42,17 @@ pub enum Style {
     Shape,
     /// Shading, with lines along the edges of the picture.
     Edges,
+    /// Braille: 2 x 4 dots a cell, each on or off.
+    Dots,
+    /// Quarters of a cell, each on or off, and three greys for where the picture is flat.
+    Blocks,
+}
+
+impl Style {
+    /// Whether `font`, `line_height` and `characters` change anything. Dots and blocks are drawn without a font.
+    pub fn uses_font(self) -> bool {
+        !matches!(self, Self::Dots | Self::Blocks)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,11 +62,16 @@ pub enum Font {
     File(PathBuf),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ink {
     /// The colours of the picture.
     Picture,
     One([u8; 3]),
+    /// From dark to light: how bright the picture is picks the place, with everything between two colours. As `Picture`
+    /// without any colours.
+    Scale(Vec<[u8; 3]>),
+    /// Only these: each cell has the one nearest to the picture's. As `Picture` without any colours.
+    Nearest(Vec<[u8; 3]>),
 }
 
 impl Default for Look {
@@ -64,6 +86,7 @@ impl Default for Look {
             contrast: 0.0,
             gamma: 1.0,
             invert: false,
+            dithering: 0.8,
             ink: Ink::Picture,
             ground: [12, 11, 10],
         }

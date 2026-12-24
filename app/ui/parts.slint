@@ -1,4 +1,6 @@
-import { Button, ButtonKind, ColourField, Slider, TipCard, Tokens, Words } from "@nuk/nuk.slint";
+import {
+    Button, ButtonKind, ColourField, Control, Curve, Icon, Icons, Menu, MenuRow, Slider, TipCard, Tokens, Words
+} from "@nuk/nuk.slint";
 import { Studio } from "state.slint";
 
 // Icons the kit does not have, on its grid of 24.
@@ -106,6 +108,189 @@ export component Dial inherits HorizontalLayout {
         }
 
         TouchArea { double-clicked => { root.back(); } }
+    }
+}
+
+// A way to draw, with a small sample of it: characters, or a filled shape on a grid of 24 x 14.
+export struct Way {
+    text: string,
+    tip: string,
+    sample: string,
+    shape: string,
+}
+
+component WayItem inherits Control {
+    in property <Way> way;
+    in property <bool> chosen;
+    // Bumped by the row to give this item the focus.
+    in property <bool> called;
+    callback arrived();
+    property <color> tint: root.chosen ? Tokens.on-ink : root.hover ? Tokens.ink : Tokens.soft;
+
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    name: root.way.text;
+    tip: root.way.tip;
+    min-width: bold.preferred-width + 8px;
+    border-radius: 9px;
+    background: root.chosen ? Tokens.ink : transparent;
+    animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
+    changed called => {
+        if (self.called) {
+            self.focus();
+            root.arrived();
+        }
+    }
+
+    // Its space is always kept, so that nothing moves when another one is chosen.
+    bold := Words {
+        visible: false;
+        text: root.way.text;
+        font-size: Tokens.text-tiny;
+        font-weight: Tokens.weight-title;
+    }
+
+    if root.way.shape == "": Text {
+        y: 8px;
+        width: 100%;
+        height: 18px;
+        text: root.way.sample;
+        color: root.tint;
+        font-family: "JetBrains Mono";
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    if root.way.shape != "": Path {
+        x: (parent.width - self.width) / 2;
+        y: 10px;
+        width: 24px;
+        height: 14px;
+        viewbox-width: 24;
+        viewbox-height: 14;
+        commands: root.way.shape;
+        fill: root.tint;
+    }
+
+    Words {
+        y: 29px;
+        width: 100%;
+        height: 16px;
+        horizontal-alignment: center;
+        text: root.way.text;
+        color: root.tint;
+        font-size: Tokens.text-tiny;
+        font-weight: root.chosen ? Tokens.weight-title : Tokens.weight-strong;
+        accessible-role: none;
+    }
+}
+
+// The ways to draw, all in view: the kit's `Segments` are for 2 to 4 choices. Keys and looks are theirs.
+export component Ways inherits Rectangle {
+    in property <[Way]> ways;
+    in property <int> current;
+    in property <string> name;
+    callback picked(int);
+    property <int> called: -1;
+
+    accessible-role: radio-group;
+    accessible-label: root.name;
+    height: 58px;
+    border-radius: Tokens.radius-card;
+    background: Tokens.tone;
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+
+        for way[i] in root.ways: WayItem {
+            horizontal-stretch: 1;
+            way: way;
+            chosen: i == root.current;
+            tab-stop: i == root.current;
+            called: i == root.called;
+            arrived => { root.called = -1; }
+            clicked => { root.picked(i); }
+            key(event) => {
+                if (event.text == Key.LeftArrow && i > 0) { root.called = i - 1; return accept; }
+                if (event.text == Key.RightArrow && i + 1 < root.ways.length) { root.called = i + 1; return accept; }
+                return reject;
+            }
+        }
+    }
+}
+
+// The palette in use, and all of them in a menu, each with its colours.
+export component PaletteButton inherits Control {
+    in property <string> text;
+    in property <image> strip;
+    in property <[MenuRow]> rows;
+    callback picked(int);
+
+    name: "Palette: " + root.text;
+    accessible-role: button;
+    accessible-expandable: true;
+    accessible-expanded: menu.showing;
+    height: 40px;
+    border-radius: Tokens.radius-control;
+    background: root.hover || menu.showing ? Tokens.tone-2 : Tokens.tone;
+    animate background { duration: Tokens.dur-fast; easing: Curve.ease-out; }
+    clicked => { menu.show(); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 11px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 60px;
+            height: 20px;
+            border-radius: 6px;
+            clip: true;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.strip;
+            }
+
+            Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Tokens.edge;
+            }
+        }
+
+        Words {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.text;
+            font-weight: Tokens.weight-strong;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        Icon {
+            glyph: Icons.chevron-down;
+            tint: Tokens.soft;
+        }
+    }
+
+    menu := Menu {
+        x: 0px;
+        y: 0px;
+        name: "Palettes";
+        rows: root.rows;
+        anchor-width: root.width;
+        anchor-height: root.height;
+        picture-width: 84px;
+        most: 360px;
+        align-right: true;
+        picked(i) => { root.picked(i); }
     }
 }
 

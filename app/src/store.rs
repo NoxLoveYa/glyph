@@ -60,8 +60,11 @@ pub enum Trouble {
     Shut(io::Error),
 }
 
-/// The folder for the files. Tests and photographs have one of their own.
+/// The folder for the files. Photographs have one of their own, tests none.
 pub fn folder() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     if cfg!(debug_assertions) {
         if let Some(folder) = std::env::var_os("GLYPH_FOLDER") {
             return Some(folder.into());
@@ -127,7 +130,8 @@ mod tests {
         left.settings.look = Look {
             style: Style::Edges,
             font: Font::File("C:\\fonts\\ü.ttf".into()),
-            ink: Ink::One([1, 2, 3]),
+            ink: Ink::Nearest(vec![[1, 2, 3], [250, 0, 9]]),
+            dithering: 0.35,
             gamma: 0.7,
             ..Look::default()
         };
@@ -139,6 +143,14 @@ mod tests {
         let older: Left = load(&path).unwrap().unwrap();
         assert_eq!(older.settings.look, Look { contrast: 0.5, ..Look::default() }, "missing fields have defaults");
         assert_eq!(older.export, Choices { transparent: true, ..Choices::default() });
+        let before_dithering = r#"{ "columns": 80, "style": "Edges", "font": { "Named": "VT323" }, "characters": " .#",
+            "line_height": 0.8, "exposure": 0.0, "contrast": 0.0, "gamma": 1.0, "invert": true, "ink": { "One": [1, 2, 3] },
+            "ground": [4, 5, 6] }"#;
+        let look: Look = serde_json::from_str(before_dithering).unwrap();
+        assert_eq!(
+            (look.style, look.ink, look.dithering),
+            (Style::Edges, Ink::One([1, 2, 3]), Look::default().dithering)
+        );
         assert_eq!(
             serde_json::from_str::<Left>("{}").unwrap().export,
             Choices::default(),
