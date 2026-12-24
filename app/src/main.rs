@@ -94,12 +94,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     studio.on_apply_look(move |i| to.apply_look(i as usize));
     let to = app.clone();
     studio.on_surprise(move || to.surprise());
-    let (to, over) = (app.clone(), window.as_weak());
-    studio.on_name_look(move |name| {
-        let Some(window) = over.upgrade() else { return };
-        // -1 for a new one is beyond every card.
-        to.name_look(window.global::<Studio>().get_named() as usize, &name);
-    });
+    let to = app.clone();
+    // -1 for a new one is beyond every card.
+    studio.on_name_asked(move |card| to.ask_name(card as usize));
+    let to = app.clone();
+    studio.on_name_look(move |name| to.name_look(&name));
     let to = app.clone();
     studio.on_delete_look(move |i| to.delete_look(i as usize));
     let to = app.clone();
@@ -125,7 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => to.open_recent(i as usize - 4),
     });
     let to = app.clone();
-    window.on_save(move || to.save());
+    window.on_save(move || to.save(false));
     let (to, over) = (app.clone(), window.as_weak());
     window.global::<Shell>().on_escape(move || {
         if over.unwrap().global::<Studio>().get_cropping() { to.end_crop(false) } else { to.set_full(false) }
@@ -147,7 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !to.may_close() {
             return CloseRequestResponse::KeepWindowShown;
         }
-        to.save();
+        to.save(true);
         CloseRequestResponse::HideWindow
     });
     let to = app.clone();
@@ -181,8 +180,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     studio.on_set_export_transparent(move |on| to.set_transparent(on));
     let (to, over) = (app.clone(), window.as_weak());
     studio.on_export(move || {
-        let Some((folder, name, end)) = to.export_name() else { return };
-        ask(&over, &to, |d| to_save(d, end, &folder, &name), Asked::Save, |app, path| app.export(path));
+        let Some((folder, name, chosen)) = to.export_name() else { return };
+        let dialog = |d| to_save(d, chosen.format.end(), &folder, &name);
+        ask(&over, &to, dialog, Asked::Save, move |app, path| app.export(path, chosen));
     });
 
     let (to, over) = (app.clone(), window.as_weak());

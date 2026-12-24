@@ -178,7 +178,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
             studio.get_grain(),
             studio.get_shift(),
         ),
-        "save" => app.save(),
+        "save" => app.save(false),
         "drag" => {
             let button = PointerEventButton::Left;
             let at = |part: f32| {
@@ -203,7 +203,10 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 window.window().dispatch_event(WindowEvent::KeyReleased { text: c.into() });
             }
         }
-        "export" => app.export(rest.into()),
+        "export" => {
+            let (.., chosen) = app.export_name().expect("an open file");
+            app.export(rest.into(), chosen);
+        }
         "camera" => app.open_camera(),
         "seek" => app.seek(number(0), false),
         "mark" => {

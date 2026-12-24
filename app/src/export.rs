@@ -74,7 +74,22 @@ impl Default for Choices {
     }
 }
 
+/// What one file is saved with.
+#[derive(Clone, Copy, Debug)]
+pub struct Chosen {
+    pub format: Format,
+    pub size: Size,
+    pub transparent: bool,
+}
+
 impl Choices {
+    /// What a picture or a video is saved with now.
+    pub fn chosen(mut self, video: bool) -> Chosen {
+        let format = self.format(video);
+        let size = self.size(format).copied().unwrap_or_default();
+        Chosen { format, size, transparent: self.transparent }
+    }
+
     pub fn format(&self, video: bool) -> Format {
         if video { self.video } else { self.picture }
     }

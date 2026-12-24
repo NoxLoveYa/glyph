@@ -3,9 +3,15 @@
 use super::*;
 use crate::{
     Kind,
-    export::{self, Format, Size},
+    export::{self, Chosen, Format, Size},
     worker::Export,
 };
+
+/// What the worker was asked to export last, for the test.
+#[cfg(test)]
+thread_local! {
+    pub static ORDERED: std::cell::Cell<Option<(Format, Size, bool)>> = const { std::cell::Cell::new(None) };
+}
 
 impl App {
     /// Opens the dialog, if there is something to save now.
@@ -99,34 +105,34 @@ impl App {
         );
     }
 
-    /// The folder and the name to propose, and how the file ends.
-    pub fn export_name(&self) -> Option<(PathBuf, String, &'static str)> {
+    /// The folder and the name to propose, and what to save: taken now, as the settings may be read anew while the dialog
+    /// for the file is open.
+    pub fn export_name(&self) -> Option<(PathBuf, String, Chosen)> {
         let window = self.window.upgrade()?;
         let video = Studio::get(&window).get_kind() == Kind::Video;
         let state = self.state();
-        let end = state.left.export.format(video).end();
+        let chosen = state.left.export.chosen(video);
+        let end = chosen.format.end();
         let stem = state.file.file_stem()?.to_string_lossy().into_owned();
         Some(match state.file.parent().filter(|folder| !folder.as_os_str().is_empty()) {
-            Some(folder) => (folder.into(), format!("{stem} glyph.{end}"), end),
+            Some(folder) => (folder.into(), format!("{stem} glyph.{end}"), chosen),
             None => {
                 let folder = state.left.folder.clone().unwrap_or_default();
                 let name = save::free(&folder, &format!("{stem} glyph"), end);
-                (folder, name, end)
+                (folder, name, chosen)
             }
         })
     }
 
-    /// Saves what is chosen.
-    pub fn export(&self, path: PathBuf) {
+    pub fn export(&self, path: PathBuf, Chosen { format, size, transparent }: Chosen) {
         self.with(|studio| {
-            let mut export = self.state().left.export;
-            let format = export.format(studio.get_kind() == Kind::Video);
-            let size = export.size(format).copied().unwrap_or_default();
             if matches!(format, Format::Mp4 | Format::Gif) {
                 return self.save_video(path, size);
             }
             studio.set_exporting(true);
-            self.send(Command::Export(Export { path, format, size, transparent: export.transparent }));
+            #[cfg(test)]
+            ORDERED.set(Some((format, size, transparent)));
+            self.send(Command::Export(Export { path, format, size, transparent }));
         });
     }
 }

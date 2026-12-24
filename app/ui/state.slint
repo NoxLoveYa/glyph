@@ -226,7 +226,9 @@ export global Studio {
     callback reset-crop();
     callback apply-look(int);
     callback surprise();
-    // Saves a new look with this name, or gives it to the card `named`.
+    // The dialog for a name opens: for the look on this card, or for a new one (-1).
+    callback name-asked(int);
+    // Saves a new look with this name, or gives it to the look the dialog opened for.
     callback name-look(string);
     callback delete-look(int);
     // The size of the pictures on the cards of the looks, in pixels.
@@ -281,6 +283,7 @@ export global Studio {
     // Opens the dialog for a name.
     public function ask-name(card: int, name: string) {
         self.named = card;
+        self.name-asked(card);
         self.new-name = name;
         self.naming = true;
     }
