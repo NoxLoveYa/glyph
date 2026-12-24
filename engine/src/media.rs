@@ -15,7 +15,7 @@ mod testing;
 mod video;
 
 pub use camera::{Camera, cameras};
-pub use movie::Movie;
+pub use movie::{Movie, Saved};
 pub use picture::{read_picture, write_png};
 pub use probe::{Clip, Media, probe};
 pub use process::Canceller;
