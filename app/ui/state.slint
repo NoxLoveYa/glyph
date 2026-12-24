@@ -21,6 +21,15 @@ export struct FontRow {
     heading: bool,
 }
 
+// Which FFmpeg reads and writes the files.
+export enum Ffmpeg { asking, beside, installed, none }
+
+// A line of the licences; a heading is the name of a work.
+export struct NoticeLine {
+    text: string,
+    heading: bool,
+}
+
 // What the studio shows and what the controls are set to. Rust reads the settings in `edited`.
 export global Studio {
     in property <bool> open;
@@ -103,6 +112,14 @@ export global Studio {
     // A file is held over the window.
     in property <bool> dragging;
     in-out property <bool> keys-open;
+
+    in-out property <bool> settings-open;
+    in property <string> version;
+    // 0 as Windows, 1 dark, 2 light.
+    in property <int> theme;
+    in property <Ffmpeg> ffmpeg;
+    in property <[NoticeLine]> notices;
+
     // The dialog for the name of a look: a new one (-1), or that of a card.
     in-out property <bool> naming;
     in-out property <int> named: -1;
@@ -224,6 +241,10 @@ export global Studio {
     callback export();
     callback pick-font(int);
     callback pick-font-file();
+    callback pick-theme(int);
+    callback ask-ffmpeg();
+    // Fills `notices`.
+    callback read-notices();
 
     public function toggle-original() {
         self.compare = false;
@@ -239,6 +260,10 @@ export global Studio {
     public function change(control: string) {
         self.edited();
         self.settled(control);
+    }
+    public function open-settings() {
+        self.settings-open = true;
+        self.ask-ffmpeg();
     }
     // Opens the dialog for a name.
     public function ask-name(card: int, name: string) {

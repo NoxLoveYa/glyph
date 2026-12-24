@@ -14,7 +14,7 @@ use engine::{
     Error, Frame,
     grid::Grid,
     look::{Font, Ink, Look, Style},
-    media::{Media, Video, read_picture},
+    media::{Media, Program, Video, program, read_picture},
     palettes::PALETTES,
 };
 use slint::{
@@ -23,12 +23,13 @@ use slint::{
 };
 
 use crate::{
-    FontRow, Frame as WindowFrame, MainWindow, MenuRow, Studio, Tile,
+    Ffmpeg, FontRow, Frame as WindowFrame, MainWindow, MenuRow, Studio, Tile,
     crop::Crop,
+    licences,
     looks::{self, SETS},
     save,
     settings::{History, Settings, Turn},
-    store::{self, Left, Named, Place, Trouble},
+    store::{self, Left, Named, Place, Theme, Trouble},
     worker::{self, Command, Event, MOST, Opened, Shown, View, smaller},
 };
 use video::{Found, Moving, card, look_at};
@@ -180,6 +181,8 @@ impl App {
                 }
             }
         });
+        app.show_theme();
+        app.with(|studio| studio.set_version(env!("CARGO_PKG_VERSION").into()));
         let settings = app.state().left.settings.clone();
         app.with(|studio| show_palette(studio, &PALETTES[0].ink(), PALETTES[0].ground));
         app.write(&settings);
@@ -719,6 +722,46 @@ impl App {
         self.with(|studio| {
             if studio.get_open() {
                 self.send(command);
+            }
+        });
+    }
+
+    // The settings of the app.
+
+    pub fn pick_theme(&self, i: i32) {
+        self.state().left.theme = [Theme::System, Theme::Dark, Theme::Light][i as usize];
+        self.show_theme();
+        self.save_soon();
+    }
+
+    fn show_theme(&self) {
+        let theme = self.state().left.theme;
+        kit(|kit| {
+            kit.set_theme(match theme {
+                Theme::System => nuk::Theme::System,
+                Theme::Dark => nuk::Theme::Dark,
+                Theme::Light => nuk::Theme::Light,
+            });
+        });
+        self.with(|studio| studio.set_theme(theme as i32));
+    }
+
+    pub fn ask_ffmpeg(self: &Arc<Self>) {
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let found = match program() {
+                Some(Program::Beside) => Ffmpeg::Beside,
+                Some(Program::Installed) => Ffmpeg::Installed,
+                None => Ffmpeg::None,
+            };
+            let _ = slint::invoke_from_event_loop(move || app.with(|studio| studio.set_ffmpeg(found)));
+        });
+    }
+
+    pub fn read_notices(&self) {
+        self.with(|studio| {
+            if studio.get_notices().row_count() == 0 {
+                studio.set_notices(ModelRc::new(VecModel::from(licences::lines())));
             }
         });
     }

@@ -45,6 +45,7 @@ fn key(name: &str) -> SharedString {
         "Down" => Key::DownArrow.into(),
         "Left" => Key::LeftArrow.into(),
         "Right" => Key::RightArrow.into(),
+        "PageDown" => Key::PageDown.into(),
         "Home" => Key::Home.into(),
         "End" => Key::End.into(),
         "Tab" => Key::Tab.into(),

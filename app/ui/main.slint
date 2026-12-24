@@ -4,11 +4,12 @@ import {
 import { CameraDialog, CloseDialog, ExportDialog, KeySheet, NameDialog } from "dialogs.slint";
 import { Glyphs, Tool } from "parts.slint";
 import { Saving } from "player.slint";
+import { SettingsDialog } from "settings.slint";
 import { StartScreen } from "start.slint";
-import { FontRow, Kind, Studio, Tile } from "state.slint";
+import { Ffmpeg, FontRow, Kind, NoticeLine, Studio, Tile } from "state.slint";
 import { FullScreen, StudioScreen, Under } from "studio.slint";
 
-export { CardMenu, FontRow, Frame, Kind, MenuRow, Shell, Studio, Tile, Tokens }
+export { CardMenu, Ffmpeg, FontRow, Frame, Kind, MenuRow, NoticeLine, Shell, Studio, Tile, Tokens }
 
 export component MainWindow inherits AppWindow {
     // For the file menu.
@@ -102,6 +103,7 @@ export component MainWindow inherits AppWindow {
             if (!event.modifiers.control || event.modifiers.alt || (event.repeat && event.text != "z" && event.text != "y")) { return reject; }
             if (event.text == "o" || event.text == "\u{f}") { Studio.pick-file(); return accept; }
             if (event.text == "v" || event.text == "\u{16}") { Studio.paste(); return accept; }
+            if (event.text == ",") { Studio.open-settings(); return accept; }
             if (!Studio.open || Studio.cropping) { return reject; }
             if (event.text == "c" || event.text == "C" || event.text == "\u{3}") {
                 if (event.modifiers.shift) { Studio.copy-picture(); } else { Studio.copy-text(); }
@@ -146,6 +148,12 @@ export component MainWindow inherits AppWindow {
                 clicked => { Studio.keys-open = true; }
             }
 
+            Tool {
+                icon: Icons.gear;
+                tip: "Settings (Ctrl+,)";
+                clicked => { Studio.open-settings(); }
+            }
+
             if Studio.open: Rectangle { width: Tokens.narrow ? 6px : 12px; }
 
             if Studio.open: MenuButton {
@@ -184,7 +192,7 @@ export component MainWindow inherits AppWindow {
             x: Tokens.gutter + brand.preferred-width + 14px;
             y: 0px;
             z: 2;
-            width: min(self.preferred-width, root.width - self.x - (Tokens.narrow ? 460px : 500px) - (Studio.saving ? 130px : 0px));
+            width: min(self.preferred-width, root.width - self.x - (Tokens.narrow ? 492px : 532px) - (Studio.saving ? 130px : 0px));
             height: Tokens.bar;
             spacing: 10px;
             cross-axis-alignment: center;
@@ -263,4 +271,5 @@ export component MainWindow inherits AppWindow {
     CloseDialog { }
     ExportDialog { }
     KeySheet { }
+    SettingsDialog { }
 }

@@ -141,7 +141,8 @@ struct KeyRow {
 component Keys inherits HorizontalLayout {
     in property <KeyRow> what;
 
-    height: Tokens.low ? 29px : 32px;
+    // All those for a video fit the smallest window.
+    height: Tokens.low ? 26px : 32px;
     spacing: 14px;
     cross-axis-alignment: center;
 
@@ -192,6 +193,7 @@ export component KeySheet inherits Dialog {
             { keys: ["Ctrl", "S"], does: "Export; Enter takes what was chosen last" },
             { keys: ["Ctrl", "C"], does: "Copy as text; with Shift as a picture" },
             { keys: ["Ctrl", "Z"], does: "Undo; Ctrl+Y redoes" },
+            { keys: ["Ctrl", ","], does: "Settings" },
             { keys: ["F11"], does: "Full screen; Esc leaves it" },
             { keys: ["Wheel"], does: "Closer or further, where the pointer is" },
             { keys: ["Double click"], does: "Set a slider back" },
