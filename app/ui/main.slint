@@ -1,0 +1,9 @@
+import { AppWindow, Bar, Frame, Shell, Tokens } from "@nuk/nuk.slint";
+
+export { Frame, Shell, Tokens }
+
+export component MainWindow inherits AppWindow {
+    title: "Glyph";
+
+    Bar { name: "Glyph"; places: ["Studio"]; current: 0; }
+}
