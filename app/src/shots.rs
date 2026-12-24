@@ -4,7 +4,9 @@
 //! `size <width> <height>`, `max`, `dark` or `light`, `zoom <steps> <x> <y>`, `key <letter>`, `export <file>`,
 //! `click <x> <y>`, `double <x> <y>`, `hover <x> <y>`, `press <key>` such as `F1` or `Down`, `hold <key>`, `let-go <key>`,
 //! `full`, which only the window knows, not the screen `say` to print what is set, `save`, `drag <x> <y> <x> <y>`, `wheel <x> <y> <pixels>`, `type <text>`, `wait <milliseconds>`, `shot <file>`.
-//! The app closes after the last.
+//! For what moves: `camera`, `seek <second>`, `mark <from> <until>`, `movie <file>`, `record <file>`, `stop`, `saved` to
+//! wait for the end of either, `count` to print the drawings since the last count, `minimise <0 or 1>`. The camera is a
+//! video file that `GLYPH_CAMERA` names. The app closes after the last.
 
 use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
 
@@ -54,6 +56,11 @@ fn next(window: slint::Weak<MainWindow>, kit: nuk::Kit, app: Arc<App>, mut steps
             slint::quit_event_loop().expect("the event loop runs");
             return;
         };
+        if step == "saved" && open.global::<Studio>().get_saving() {
+            steps.push_front(step);
+            steps.push_front("wait 50".into());
+            return next(window, kit, app, steps);
+        }
         run(&open, &kit, &app, &step);
         next(window, kit, app, steps);
     });
@@ -145,6 +152,26 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
             }
         }
         "export" => app.export(rest.into()),
+        "camera" => app.open_camera(),
+        "seek" => app.seek(number(0), false),
+        "mark" => {
+            app.mark(false, number(0), false);
+            app.mark(true, number(1), false);
+        }
+        "movie" => app.save_video(rest.into()),
+        "record" => app.record(rest.into()),
+        "stop" => app.stop_recording(),
+        "saved" => {}
+        "minimise" => window.window().set_minimized(number(0) > 0.0),
+        "count" => {
+            let drawn = crate::worker::DRAWN.swap(0, std::sync::atomic::Ordering::Relaxed);
+            eprintln!(
+                "{drawn} drawings, at {} of {}, playing {}",
+                studio.get_at(),
+                studio.get_length(),
+                studio.get_playing()
+            );
+        }
         "set" => {
             let colour = || {
                 let v = u32::from_str_radix(words[1], 16).expect("a colour");
@@ -166,6 +193,10 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 "one-colour" => studio.set_one_colour(number(1) > 0.0),
                 "dragging" => studio.set_dragging(number(1) > 0.0),
                 "original" => studio.set_original(number(1) > 0.0),
+                "tab" => studio.set_tab(number(1) as i32),
+                "choosing" => studio.set_choosing(number(1) > 0.0),
+                "keys-open" => studio.set_keys_open(number(1) > 0.0),
+                "closing" => studio.set_closing(number(1) > 0.0),
                 "close-up" => studio.set_close_up(number(1) > 0.0),
                 "ink" => studio.set_ink(colour()),
                 "ground" => studio.set_ground(colour()),

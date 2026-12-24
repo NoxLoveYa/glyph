@@ -14,7 +14,7 @@ use engine::{
     Error, Frame,
     grid::Grid,
     look::{Font, Ink, Look, Style},
-    media::read_picture,
+    media::{Media, Video, read_picture},
 };
 use slint::{
     Color, ComponentHandle, Global, Image, LogicalSize, Model, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel,
@@ -24,10 +24,14 @@ use slint::{
 use crate::{
     FontRow, Frame as WindowFrame, MainWindow, MenuRow, Studio, Tile,
     looks::{self, SETS},
+    save,
     settings::{History, Settings, Turn},
     store::{self, Left, Named, Place, Trouble},
-    worker::{self, Command, Event, MOST, Shown, View, smaller},
+    worker::{self, Command, Event, MOST, Opened, Shown, View, smaller},
 };
+use video::{Found, Moving, card, look_at};
+
+mod video;
 
 /// Pixels across for a character that is easy to read, and the most there is any use for.
 const CLOSE_UP: u32 = 10;
@@ -77,8 +81,10 @@ struct State {
     font_rows: Vec<Option<Font>>,
     /// The slider pressed last.
     pressed: Option<(SharedString, Instant)>,
-    /// Pictures opened so far: only the last one may still be shown.
+    /// Pictures opened so far: only the last one may still be shown. And the one that is.
     opened: u64,
+    shown: u64,
+    moving: Moving,
     /// Has no folder if it was pasted.
     file: PathBuf,
     /// Pixels across for a character, or as many as fit.
@@ -127,6 +133,8 @@ impl App {
                 font_rows: Vec::new(),
                 pressed: None,
                 opened: 0,
+                shown: 0,
+                moving: Moving::default(),
                 file: PathBuf::new(),
                 cell: None,
                 centre: None,
@@ -166,7 +174,7 @@ impl App {
     pub fn open(self: &Arc<Self>, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
         let shown = name(&path);
-        self.read(&shown, move || read_picture(&path, MOST).map(|frame| (path, frame)));
+        self.read(&shown, move || look_at(path));
     }
 
     pub fn open_recent(self: &Arc<Self>, i: usize) {
@@ -186,7 +194,7 @@ impl App {
             };
             let mut clipboard = arboard::Clipboard::new().map_err(nothing)?;
             if let Some(path) = clipboard.get().file_list().ok().and_then(|files| files.into_iter().next()) {
-                return read_picture(&path, MOST).map(|frame| (path, frame));
+                return look_at(path);
             }
             let picture = clipboard.get_image().map_err(nothing)?;
             let mut rgba = picture.bytes.into_owned();
@@ -195,11 +203,11 @@ impl App {
                 rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
             }
             let frame = Frame { width: picture.width as u32, height: picture.height as u32, rgba };
-            Ok(("Pasted picture".into(), smaller(&frame, MOST).into_owned()))
+            Ok(("Pasted picture".into(), Found::Picture(smaller(&frame, MOST).into_owned())))
         });
     }
 
-    fn read(self: &Arc<Self>, shown: &str, read: impl FnOnce() -> Result<(PathBuf, Frame), Error> + Send + 'static) {
+    fn read(self: &Arc<Self>, shown: &str, read: impl FnOnce() -> Result<(PathBuf, Found), Error> + Send + 'static) {
         let ticket = {
             let mut state = self.state();
             state.opened += 1;
@@ -208,28 +216,42 @@ impl App {
         self.with(|studio| studio.set_opening(shown.into()));
         let app = self.clone();
         std::thread::spawn(move || {
-            let read = read().map(|(path, frame)| {
-                let small = smaller(&frame, RECENT_SIDE).into_owned();
-                (path, frame, small)
-            });
+            let read = read();
             let _ = slint::invoke_from_event_loop(move || {
                 if app.state().opened != ticket {
                     return;
                 }
                 app.with(|studio| studio.set_opening(SharedString::new()));
                 match read {
-                    Ok((path, frame, small)) => {
-                        app.send(Command::Picture(frame));
-                        app.show_picture(path, small);
-                    }
+                    Ok((_, Found::Cameras(lenses))) => app.choose_camera(lenses),
+                    Ok((path, found)) => app.show_found(ticket, path, found),
                     Err(e) => fail(&e),
                 }
             });
         });
     }
 
-    fn show_picture(&self, path: PathBuf, small: Frame) {
+    fn show_found(self: &Arc<Self>, id: u64, path: PathBuf, mut found: Found) {
+        let (frame, size, turn) = match &mut found {
+            Found::Video(reel, frame) => {
+                (std::mem::take(frame), (reel.clip().width, reel.clip().height), Turn::default())
+            }
+            // People know themselves from the mirror.
+            Found::Camera(.., frame) => {
+                let size = (frame.width, frame.height);
+                (std::mem::take(frame), size, Turn { quarters: 0, flipped: true })
+            }
+            Found::Picture(frame) => {
+                let size = (frame.width, frame.height);
+                (std::mem::take(frame), size, Turn::default())
+            }
+            Found::Cameras(_) => return,
+        };
+        self.state().shown = id;
+        self.send(Command::Open(Opened { id, frame, seconds: 0.0, size, turn }));
+        let kind = self.set_moving(id, found);
         self.with(|studio| {
+            studio.set_kind(kind);
             studio.set_name(name(&path));
             studio.set_original(false);
             studio.set_close_up(false);
@@ -240,8 +262,8 @@ impl App {
         {
             let mut state = self.state();
             state.choose_columns = true;
-            state.turn = Turn::default();
-            state.history.forget_turns();
+            state.turn = turn;
+            state.history.forget_turns(turn);
             if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
                 state.left.folder = Some(folder.into());
                 state.left.recent.retain(|other| *other != path);
@@ -253,9 +275,11 @@ impl App {
         if path.is_absolute() {
             let mut tiles = self.recents();
             tiles.retain(|tile| Path::new(&tile.path) != path);
-            tiles.insert(0, Tile { picture: picture(&small), ..recent(&path) });
+            tiles.insert(0, recent(&path));
             tiles.truncate(MOST_RECENT);
             self.list_recents(tiles);
+            let app = self.clone();
+            std::thread::spawn(move || app.draw_recent(path));
         }
         self.changed();
         self.edited();
@@ -488,6 +512,7 @@ impl App {
                         picture: picture.unwrap_or_default(),
                         own: named.id != 0,
                         path: key.into(),
+                        ..Default::default()
                     }
                 })
                 .collect();
@@ -603,14 +628,20 @@ impl App {
     }
 
     /// The name to propose for the exported file, if there is something to export now.
-    pub fn export_name(&self) -> Option<(PathBuf, String)> {
+    pub fn export_name(&self, end: &str) -> Option<(PathBuf, String)> {
         let window = self.window.upgrade()?;
         let studio = Studio::get(&window);
         let state = self.state();
         let stem = state.file.file_stem()?.to_string_lossy().into_owned();
         let folder = state.file.parent().filter(|folder| !folder.as_os_str().is_empty()).map(Path::to_path_buf);
-        (studio.get_open() && !studio.get_exporting())
-            .then(|| (folder.or(state.left.folder.clone()).unwrap_or_default(), format!("{stem} glyph.png")))
+        (studio.get_open() && !studio.get_exporting()).then(|| match folder {
+            Some(folder) => (folder, format!("{stem} glyph.{end}")),
+            None => {
+                let folder = state.left.folder.clone().unwrap_or_default();
+                let name = save::free(&folder, &format!("{stem} glyph"), end);
+                (folder, name)
+            }
+        })
     }
 
     pub fn export(&self, path: PathBuf) {
@@ -625,7 +656,7 @@ impl App {
         self.state().left.folder.clone().filter(|folder| folder.is_dir())
     }
 
-    /// Shows the pictures opened before that are still there.
+    /// Shows the files opened before that are still there.
     fn read_recents(self: &Arc<Self>) {
         let app = self.clone();
         let recents = self.state().left.recent.clone();
@@ -641,16 +672,19 @@ impl App {
                 tiles.truncate(MOST_RECENT);
                 to.list_recents(tiles);
             });
-            for path in there {
-                let Ok(frame) = read_picture(&path, RECENT_SIDE) else { continue };
-                let to = app.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let mut tiles = to.recents();
-                    if let Some(tile) = tiles.iter_mut().find(|tile| Path::new(&tile.path) == path) {
-                        tile.picture = picture(&frame);
-                        to.list_recents(tiles);
-                    }
-                });
+            there.into_iter().for_each(|path| app.draw_recent(path));
+        });
+    }
+
+    /// Reads the file for its card. Not on the window's thread.
+    fn draw_recent(self: &Arc<Self>, path: PathBuf) {
+        let Ok((frame, length)) = card(&path) else { return };
+        let app = self.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let mut tiles = app.recents();
+            if let Some(tile) = tiles.iter_mut().find(|tile| Path::new(&tile.path) == path) {
+                (tile.picture, tile.length) = (picture(&frame), length.into());
+                app.list_recents(tiles);
             }
         });
     }
@@ -662,12 +696,13 @@ impl App {
     fn list_recents(&self, tiles: Vec<Tile>) {
         let Some(window) = self.window.upgrade() else { return };
         let row = |text: &str, keys: &str| MenuRow { text: text.into(), keys: keys.into(), ..Default::default() };
-        let mut rows = vec![row("Open", "Ctrl+O"), row("Paste", "Ctrl+V")];
+        let mut rows = vec![row("Open", "Ctrl+O"), row("Paste", "Ctrl+V"), row("Open the camera", "")];
         if !tiles.is_empty() {
             rows.push(MenuRow { text: "Opened lately".into(), heading: true, ..Default::default() });
             rows.extend(tiles.iter().map(|tile| MenuRow {
                 text: tile.name.clone(),
                 picture: tile.picture.clone(),
+                keys: tile.length.clone(),
                 ..Default::default()
             }));
         }
@@ -807,7 +842,14 @@ impl App {
                 self.state().names = names;
                 self.list_fonts();
             }
-            Event::Shown(shown) => self.show(shown),
+            Event::Shown(showing) => {
+                let shown = showing.lock().unwrap_or_else(PoisonError::into_inner).take();
+                if let Some(shown) = shown {
+                    self.show(shown);
+                }
+            }
+            Event::Progress(now) => self.progress(&now),
+            Event::Saved(path, saved) => self.saved(path, saved),
             Event::Card(look, texture) => {
                 let Ok(drawn) = Image::try_from(texture) else { return };
                 let tiles: Vec<usize> = {
@@ -867,13 +909,19 @@ impl App {
     }
 
     fn show(&self, shown: Shown) {
-        let Shown { texture, grid, scale, fitting_cell, font, stage } = shown;
+        let Shown { texture, grid, scale, fitting_cell, font, stage, id, seconds } = shown;
         let Ok(drawing) = Image::try_from(texture) else { return };
         self.with(|studio| {
             let mut state = self.state();
             studio.set_drawing(drawing);
             studio.set_scale(scale);
-            studio.set_line(format!("{} by {} characters", grid.columns, grid.rows).into());
+            if state.grid != Some(grid) {
+                studio.set_line(format!("{} by {} characters", grid.columns, grid.rows).into());
+            }
+            if state.shown == id {
+                studio.set_at(seconds as f32);
+                Self::sharpen(&state, grid.columns);
+            }
             if let Some((_, x, y)) = state.centre.take_if(|(cell, ..)| *cell == grid.cell_width) {
                 studio.set_centre_x(x);
                 studio.set_centre_y(y);

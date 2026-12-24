@@ -1,13 +1,14 @@
 import {
-    AppWindow, Bar, Button, ButtonKind, CardMenu, Frame, H2, Icon, Icons, Label, MenuButton, MenuRow, Shell, Soft, Tokens, Words
+    AppWindow, Bar, Button, ButtonKind, CardMenu, FocusMode, Frame, H2, Icon, Icons, Label, MenuButton, MenuRow, Shell, Soft, Tokens, Words
 } from "@nuk/nuk.slint";
-import { KeySheet, NameDialog } from "dialogs.slint";
+import { CameraDialog, CloseDialog, KeySheet, NameDialog } from "dialogs.slint";
 import { Glyphs, Tool } from "parts.slint";
+import { Saving } from "player.slint";
 import { StartScreen } from "start.slint";
-import { FontRow, Studio, Tile } from "state.slint";
+import { FontRow, Kind, Studio, Tile } from "state.slint";
 import { FullScreen, StudioScreen } from "studio.slint";
 
-export { CardMenu, FontRow, Frame, MenuRow, Shell, Studio, Tile, Tokens }
+export { CardMenu, FontRow, Frame, Kind, MenuRow, Shell, Studio, Tile, Tokens }
 
 export component MainWindow inherits AppWindow {
     // For the file menu.
@@ -22,13 +23,40 @@ export component MainWindow inherits AppWindow {
     keys := FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
+
+        property <bool> video: Studio.open && Studio.kind == Kind.video;
+        function play-key(event: KeyEvent) -> EventResult {
+            if (!self.video || event.modifiers.control || event.modifiers.alt) { return reject; }
+            if (event.text == " ") {
+                if (!event.repeat) { Studio.toggle-playing(); }
+                return accept;
+            }
+            if (event.text == Key.LeftArrow) { Studio.step(-1, event.modifiers.shift); return accept; }
+            if (event.text == Key.RightArrow) { Studio.step(1, event.modifiers.shift); return accept; }
+            if (event.text == Key.Home) { Studio.seek(0, false); return accept; }
+            if (event.text == Key.End) {
+                if (Studio.length > 0) { Studio.seek(Studio.length, false); }
+                return accept;
+            }
+            if (event.text == "i" || event.text == "I") { Studio.mark-here(false); return accept; }
+            if (event.text == "o" || event.text == "O") { Studio.mark-here(true); return accept; }
+            return reject;
+        }
+
+        // After a click on a look or a button the keys are still those of the video, not of what was clicked. The other
+        // tabs have fields to type in.
+        capture-key-pressed(event) => {
+            if (!FocusMode.keyboard && (Studio.tab == 0 || Studio.full)) { return self.play-key(event); }
+            return reject;
+        }
         key-pressed(event) => {
+            if (self.play-key(event) == EventResult.accept) { return accept; }
             if (event.text == Key.F1 || event.text == "?") { Studio.keys-open = true; return accept; }
             if (Studio.open && event.text == Key.F11) {
                 if (!event.repeat) { Studio.set-full(!Studio.full); }
                 return accept;
             }
-            if (Studio.open && event.text == " " && !event.modifiers.control) {
+            if (Studio.open && event.text == (self.video ? "b" : " ") && !event.modifiers.control) {
                 if (!Studio.peek) {
                     Studio.peek = true;
                     Studio.edited();
@@ -51,7 +79,7 @@ export component MainWindow inherits AppWindow {
             return reject;
         }
         key-released(event) => {
-            if (event.text == " " && Studio.peek) {
+            if ((event.text == " " || event.text == "b") && Studio.peek) {
                 Studio.peek = false;
                 Studio.edited();
                 return accept;
@@ -100,7 +128,24 @@ export component MainWindow inherits AppWindow {
 
             if Studio.open: Rectangle { width: Tokens.gap; }
 
-            if Studio.open: Button {
+            if Studio.open && Studio.saving: Saving { }
+
+            if Studio.open && Studio.kind == Kind.video && !Studio.saving: MenuButton {
+                text: "Export";
+                kind: ButtonKind.main;
+                small: true;
+                align-right: true;
+                rows: [
+                    { text: "MP4 video", sub: "With its sound", icon: Glyphs.film, keys: "Ctrl+S" },
+                    { text: "GIF", sub: "Without sound, for short ones", icon: Glyphs.loop },
+                    { text: "This frame", sub: "As a PNG picture", icon: Icons.presets }
+                ];
+                picked(i) => {
+                    if (i == 2) { Studio.export-picture(); } else { Studio.save-video(i == 0 ? "mp4" : "gif"); }
+                }
+            }
+
+            if Studio.open && Studio.kind == Kind.picture && !Studio.saving: Button {
                 text: Studio.exporting ? "Exporting" : "Export";
                 tip: "Save as a PNG picture (Ctrl+S)";
                 kind: ButtonKind.main;
@@ -117,7 +162,7 @@ export component MainWindow inherits AppWindow {
             x: Tokens.gutter + brand.preferred-width + 14px;
             y: 0px;
             z: 2;
-            width: min(self.preferred-width, root.width - self.x - (Tokens.narrow ? 460px : 500px));
+            width: min(self.preferred-width, root.width - self.x - (Tokens.narrow ? 460px : 500px) - (Studio.saving ? 130px : 0px));
             height: Tokens.bar;
             spacing: 10px;
             cross-axis-alignment: center;
@@ -192,5 +237,7 @@ export component MainWindow inherits AppWindow {
     }
 
     NameDialog { }
+    CameraDialog { }
+    CloseDialog { }
     KeySheet { }
 }

@@ -1,11 +1,17 @@
-// A card with a picture and a name: a look, or a picture opened before.
+import { MenuRow } from "@nuk/nuk.slint";
+
+export enum Kind { picture, video, camera }
+
+// A card with a picture and a name: a look, or a file opened before.
 export struct Tile {
     name: string,
     picture: image,
     // Saved by the user, so it can get another name and go.
     own: bool,
-    // The file, of a picture.
+    // The file.
     path: string,
+    // How long it is: "0:10". Only a video has one.
+    length: string,
 }
 
 export struct FontRow {
@@ -18,6 +24,7 @@ export struct FontRow {
 // What the studio shows and what the controls are set to. Rust reads the settings in `edited`.
 export global Studio {
     in property <bool> open;
+    in property <Kind> kind;
     // The file, and "160 by 45 characters".
     in property <string> name;
     in property <string> line;
@@ -26,6 +33,35 @@ export global Studio {
     // The name of the file that is being read.
     in property <string> opening;
     in property <bool> exporting;
+
+    // A video. All times are seconds.
+    in property <bool> playing;
+    in property <bool> looping;
+    // The frame that is shown.
+    in property <float> at;
+    // 0 as long as nobody knows.
+    in property <float> length;
+    // The part that plays and is saved.
+    in property <float> from;
+    in property <float> until;
+
+    in property <[MenuRow]> cameras;
+    // The dialog that asks which one.
+    in-out property <bool> choosing;
+    in property <bool> recording;
+    // "0:12.3"
+    in property <string> recorded;
+
+    // A video or a recording is being written: 0 to 1, "Saving 42%" and "20 s left".
+    in property <bool> saving;
+    in property <float> saved-share;
+    in property <string> saving-text;
+    in property <string> saving-left;
+    // The window is to close although one is, or a recording runs.
+    in-out property <bool> closing;
+    in property <bool> closing-recording;
+
+    out property <color> red: #e5484d;
 
     // One pixel of it is one of the screen, times `scale` below 1 where the whole would not fit otherwise.
     in property <image> drawing;
@@ -79,6 +115,28 @@ export global Studio {
     in-out property <bool> one-colour;
     in-out property <color> ink: #f6f3ee;
     in-out property <color> ground: #0c0b0a;
+
+    // Of a second, as long as the whole needs: "0:07.3", "0:01:05".
+    pure callback time(float, float) -> string;
+    callback toggle-playing();
+    // Shows this second. As long as the timeline is held the video waits.
+    callback seek(float, bool);
+    // By so many frames, or seconds.
+    callback step(int, bool);
+    // The start or the end (true) of the part, at a second. Again as long as it is held.
+    callback mark(bool, float, bool);
+    // The same with the frame that is shown.
+    callback mark-here(bool);
+    callback set-looping(bool);
+    callback open-camera();
+    callback pick-camera(int);
+    callback take-picture();
+    // Both ask where: "mp4" or "gif".
+    callback record(string);
+    callback save-video(string);
+    callback stop-recording();
+    callback cancel-saving();
+    callback close-anyway();
 
     // Something changed: draw it. During a drag it comes many times.
     callback edited();

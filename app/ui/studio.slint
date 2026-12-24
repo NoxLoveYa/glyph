@@ -1,12 +1,13 @@
 import {
-    Button, FocusMode, Icons, Segments, Shell, StageScreen, ToggleChips, Tokens
+    Button, FocusMode, Ground, Icons, Segments, Shell, StageScreen, ToggleChips, Tokens
 } from "@nuk/nuk.slint";
 import { Adjust } from "adjust.slint";
 import { Fonts } from "fonts.slint";
 import { Looks } from "looks.slint";
 import { Dial, Glyphs, Tool } from "parts.slint";
+import { Player } from "player.slint";
 import { Stage } from "stage.slint";
-import { Studio } from "state.slint";
+import { Kind, Studio } from "state.slint";
 
 // The drawing as large as it gets, one line of controls about seeing it below, and at the right how it is drawn.
 export component StudioScreen inherits StageScreen {
@@ -18,6 +19,8 @@ export component StudioScreen inherits StageScreen {
     property <length> room: root.height - Tokens.bar;
     property <length> side-x: Tokens.window-width - Tokens.gutter - Tokens.side;
     property <length> below-tabs: root.top + 40px + 14px;
+    // Between the drawing and the strip.
+    property <length> player: Studio.kind == Kind.picture ? 0px : 36px + (Tokens.low ? 4px : 8px);
 
     side: true;
     entered => {
@@ -32,7 +35,13 @@ export component StudioScreen inherits StageScreen {
         x: root.stage-left;
         y: root.top;
         width: root.stage-width;
-        height: root.room - self.y - root.gap - root.strip - root.bottom;
+        height: root.room - self.y - root.gap - root.player - root.strip - root.bottom;
+    }
+
+    if Studio.kind != Kind.picture: Player {
+        x: root.stage-left;
+        y: root.room - root.bottom - root.strip - root.player;
+        width: root.stage-width;
     }
 
     HorizontalLayout {
@@ -67,7 +76,7 @@ export component StudioScreen inherits StageScreen {
 
         ToggleChips {
             name: "Compare";
-            choices: [{ text: "Original", tip: "Or hold Space" }];
+            choices: [{ text: "Original", tip: Studio.kind == Kind.video ? "Or hold B" : "Or hold Space" }];
             on-now: [Studio.original || Studio.peek];
             toggled => {
                 Studio.original = !Studio.original;
@@ -123,9 +132,16 @@ export component StudioScreen inherits StageScreen {
     }
 }
 
-// Only the drawing. The way out shows when the pointer moves.
+// Only the drawing. The way out and the player show when the pointer moves.
 export component FullScreen inherits StageScreen {
     property <bool> awake: true;
+    property <length> player-width: min(760px, Tokens.window-width - 40px);
+
+    function stir() {
+        root.awake = true;
+        rest.running = false;
+        rest.running = true;
+    }
 
     entered => {
         stage.focus();
@@ -139,11 +155,7 @@ export component FullScreen inherits StageScreen {
         height: Tokens.window-height;
         border-radius: 0px;
         still: !root.awake;
-        stirred => {
-            root.awake = true;
-            rest.running = false;
-            rest.running = true;
-        }
+        stirred => { root.stir(); }
     }
 
     rest := Timer {
@@ -159,9 +171,33 @@ export component FullScreen inherits StageScreen {
         x: Tokens.window-width - self.width - 20px;
         y: (root.awake || self.hover || self.ring ? 20px : -80px) - Tokens.bar;
         width: self.preferred-width;
+        on: Ground.pop;
         text: "Leave full screen (Esc)";
         icon: Icons.close;
         clicked => { Studio.set-full(false); }
         animate y { duration: Tokens.dur; easing: ease-out; }
+    }
+
+    if Studio.kind != Kind.picture: Rectangle {
+        x: (Tokens.window-width - self.width) / 2;
+        y: Tokens.window-height - Tokens.bar + (root.awake || over.has-hover || player.held ? -self.height - 20px : 20px);
+        width: root.player-width;
+        height: 56px;
+        border-radius: Tokens.radius-sheet;
+        background: Tokens.pop;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: Tokens.shadow;
+        animate y { duration: Tokens.dur; easing: ease-out; }
+
+        over := TouchArea {
+            pointer-event => { root.stir(); }
+
+            player := Player {
+                x: 12px;
+                y: 10px;
+                width: parent.width - 24px;
+            }
+        }
     }
 }

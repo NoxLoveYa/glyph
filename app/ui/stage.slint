@@ -86,8 +86,8 @@ export component Stage inherits Rectangle {
     // A dark ground on the dark page.
     Rectangle {
         border-radius: root.border-radius;
-        border-width: root.border-radius > 0px ? 1px : 0px;
-        border-color: Tokens.edge;
+        border-width: Studio.recording ? 2px : root.border-radius > 0px ? 1px : 0px;
+        border-color: Studio.recording ? Studio.red : Tokens.edge;
     }
 
     if scope.ring && root.border-radius > 0px: Rectangle {

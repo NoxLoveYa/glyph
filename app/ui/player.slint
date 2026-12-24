@@ -1,0 +1,380 @@
+import {
+    Button, ButtonKind, FocusMode, Icons, KeyScope, MenuButton, Soft, TipCard, Tokens, Words
+} from "@nuk/nuk.slint";
+import { Glyphs, Tool } from "parts.slint";
+import { Kind, Studio } from "state.slint";
+
+// A second of the video, as wide as the longest of them.
+component Time inherits Rectangle {
+    in property <float> seconds;
+    in property <bool> last;
+    in property <color> colour: Tokens.ink;
+
+    width: longest.preferred-width + 2px;
+
+    longest := Words {
+        visible: false;
+        text: Studio.time(Studio.length, Studio.length);
+        font-size: Tokens.text-small;
+        font-weight: Tokens.weight-strong;
+        accessible-role: none;
+    }
+
+    Words {
+        width: 100%;
+        height: 100%;
+        horizontal-alignment: root.last ? right : left;
+        text: Studio.time(root.seconds, Studio.length);
+        color: root.colour;
+        font-size: Tokens.text-small;
+        font-weight: Tokens.weight-strong;
+        accessible-role: none;
+    }
+}
+
+// The start or the end of the part that plays: a bracket beside the knob's way, never under the knob.
+component Handle inherits Rectangle {
+    in property <bool> end;
+    in property <string> tip;
+    // Seconds under the pointer, given its way from where it was pressed.
+    callback dragged(length, bool);
+    callback back();
+    out property <bool> held: touch.pressed;
+
+    width: 16px;
+
+    Path {
+        x: root.end ? 5px : 6px;
+        y: (parent.height - self.height) / 2;
+        width: 5px;
+        height: 16px;
+        viewbox-width: 5;
+        viewbox-height: 16;
+        commands: root.end ? "M0 1H4V15H0" : "M5 1H1V15H5";
+        stroke: touch.pressed || touch.has-hover ? Tokens.ink : Tokens.soft;
+        stroke-width: 2px;
+        stroke-line-join: round;
+        stroke-line-cap: round;
+        animate stroke { duration: Tokens.dur-fast; }
+    }
+
+    if !touch.pressed: Tooltip {
+        TipCard { text: root.tip; }
+    }
+
+    touch := TouchArea {
+        property <bool> moved-it;
+        mouse-cursor: ew-resize;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                FocusMode.keyboard = false;
+                self.moved-it = false;
+            }
+            if ((event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) && self.moved-it) {
+                self.moved-it = false;
+                root.dragged(0px, false);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                self.moved-it = true;
+                root.dragged(self.mouse-x - self.pressed-x, true);
+            }
+        }
+        double-clicked => { root.back(); }
+    }
+}
+
+component Timeline inherits Rectangle {
+    // Room for the brackets.
+    property <length> inset: 17px;
+    property <length> run: max(1px, root.width - 2 * root.inset);
+    property <bool> known: Studio.length > 0;
+    property <float> aimed;
+    // Let go of, and the frame of that second is not there yet.
+    property <bool> landing;
+    property <float> shown: touch.pressed || root.landing ? root.aimed : Studio.at;
+
+    out property <bool> held: touch.pressed || from.held || until.held;
+
+    pure function place(seconds: float) -> length {
+        root.inset + root.run * (root.known ? max(0, min(1, seconds / Studio.length)) : 0)
+    }
+    function aim(x: length, held: bool) {
+        root.aimed = max(0, min(1, (x - root.inset) / root.run)) * Studio.length;
+        Studio.seek(root.aimed, held);
+    }
+
+    property <float> now: Studio.at;
+    changed now => { root.landing = false; }
+
+    height: 32px;
+    min-width: 120px;
+    horizontal-stretch: 1;
+    accessible-role: slider;
+    accessible-label: "Time";
+    accessible-value: Studio.time(root.shown, Studio.length);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: Studio.length;
+    accessible-value-step: 1;
+    accessible-action-increment => { Studio.step(1, true); }
+    accessible-action-decrement => { Studio.step(-1, true); }
+    forward-focus: scope;
+
+    // Its keys are those of the window.
+    scope := KeyScope { }
+
+    if scope.ring: Rectangle {
+        border-radius: Tokens.radius-control;
+        border-width: Tokens.focus-width;
+        border-color: Tokens.ink;
+    }
+
+    Rectangle {
+        x: root.inset;
+        width: root.run;
+        height: 4px;
+        border-radius: 2px;
+        background: Tokens.tone;
+    }
+
+    if root.known: Rectangle {
+        x: root.place(Studio.from);
+        width: root.place(Studio.until) - self.x;
+        height: 4px;
+        border-radius: 2px;
+        background: Tokens.tone-2;
+    }
+
+    if root.known: Rectangle {
+        x: root.place(min(Studio.from, root.shown));
+        width: root.place(root.shown) - self.x;
+        height: 4px;
+        border-radius: 2px;
+        background: root.shown < Studio.from ? transparent : Tokens.ink;
+    }
+
+    if root.known: Rectangle {
+        x: root.place(root.shown) - self.width / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Tokens.ink;
+    }
+
+    touch := TouchArea {
+        x: root.inset - 8px;
+        width: root.run + 16px;
+        enabled: root.known;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                FocusMode.keyboard = false;
+                scope.focus();
+                root.aim(self.mouse-x + self.x, true);
+            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                root.landing = true;
+                Studio.seek(root.aimed, false);
+            }
+        }
+        moved => {
+            if (self.pressed) { root.aim(self.mouse-x + self.x, true); }
+        }
+    }
+
+    from := Handle {
+        x: root.place(Studio.from) - 7px - self.width;
+        visible: root.known;
+        tip: "Start of the part (I). Double click for the beginning";
+        dragged(by, held) => { Studio.mark(false, Studio.from + by / root.run * Studio.length, held); }
+        back => { Studio.mark(false, 0, false); }
+    }
+
+    until := Handle {
+        x: root.place(Studio.until) + 7px;
+        visible: root.known;
+        end: true;
+        tip: "End of the part (O). Double click for the end";
+        dragged(by, held) => { Studio.mark(true, Studio.until + by / root.run * Studio.length, held); }
+        back => { Studio.mark(true, Studio.length, false); }
+    }
+}
+
+component Transport inherits HorizontalLayout {
+    out property <bool> held: line.held;
+
+    spacing: 6px;
+    cross-axis-alignment: center;
+
+    Tool {
+        icon: Studio.playing ? Icons.pause : Icons.play;
+        tip: Studio.playing ? "Pause (Space)" : "Play (Space)";
+        strong: true;
+        clicked => { Studio.toggle-playing(); }
+    }
+
+    Rectangle { width: 0px; }
+
+    Time {
+        height: 32px;
+        seconds: Studio.at;
+    }
+
+    line := Timeline { }
+
+    if Studio.length > 0: Time {
+        height: 32px;
+        last: true;
+        seconds: Studio.length;
+        colour: Tokens.soft;
+    }
+
+    Rectangle { width: 0px; }
+
+    Tool {
+        icon: Glyphs.loop;
+        tip: Studio.looping ? "It starts again at the end" : "It stops at the end";
+        open: Studio.looping;
+        strong: Studio.looping;
+        accessible-checkable: true;
+        accessible-checked: Studio.looping;
+        clicked => { Studio.set-looping(!Studio.looping); }
+    }
+}
+
+component Lens inherits HorizontalLayout {
+    spacing: Tokens.gap;
+    cross-axis-alignment: center;
+
+    if Studio.recording: HorizontalLayout {
+        spacing: 10px;
+        cross-axis-alignment: center;
+        horizontal-stretch: 1;
+
+        Rectangle {
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: Studio.red;
+        }
+
+        Words {
+            text: "Recording";
+            font-weight: Tokens.weight-title;
+        }
+
+        Words {
+            horizontal-stretch: 1;
+            text: Studio.recorded;
+            font-weight: Tokens.weight-strong;
+            color: Tokens.soft;
+        }
+    }
+
+    if !Studio.recording && Studio.cameras.length > 1: MenuButton {
+        small: true;
+        text: "Change camera";
+        rows: Studio.cameras;
+        picked(i) => { Studio.pick-camera(i); }
+    }
+
+    if !Studio.recording: Soft {
+        horizontal-stretch: 1;
+        text: Studio.cameras.length > 1 || Tokens.narrow ? "" : "Live from the camera";
+    }
+
+    Button {
+        small: true;
+        icon: Glyphs.camera;
+        text: "Take a picture";
+        enabled: !Studio.recording;
+        clicked => { Studio.take-picture(); }
+    }
+
+    if !Studio.recording: MenuButton {
+        small: true;
+        kind: ButtonKind.main;
+        text: "Record";
+        align-right: true;
+        enabled: !Studio.saving;
+        rows: [
+            { text: "MP4 video", sub: "Plays everywhere" },
+            { text: "GIF", sub: "For short ones" }
+        ];
+        picked(i) => { Studio.record(i == 0 ? "mp4" : "gif"); }
+    }
+
+    if Studio.recording: Button {
+        small: true;
+        kind: ButtonKind.main;
+        text: "Stop and save";
+        clicked => { Studio.stop-recording(); }
+    }
+}
+
+// Under the drawing of something that moves.
+export component Player inherits Rectangle {
+    out property <bool> held;
+
+    height: 36px;
+
+    if Studio.kind == Kind.video: Transport {
+        width: 100%;
+        height: 100%;
+        changed held => { root.held = self.held; }
+    }
+
+    if Studio.kind == Kind.camera: Lens {
+        width: 100%;
+        height: 100%;
+    }
+}
+
+// In the bar while a video is saved. It fills as that goes on.
+export component Saving inherits HorizontalLayout {
+    spacing: 4px;
+
+    Rectangle {
+        width: Tokens.narrow ? 168px : 200px;
+        height: 32px;
+        border-radius: Tokens.radius-control;
+        background: Tokens.tone;
+        clip: true;
+        accessible-role: progress-indicator;
+        accessible-label: Studio.saving-text;
+        accessible-value: round(Studio.saved-share * 100);
+
+        Rectangle {
+            x: 0px;
+            width: parent.width * Studio.saved-share;
+            background: Tokens.tone-2;
+            animate width { duration: Tokens.dur; }
+        }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+
+            Words {
+                text: Studio.saving-text;
+                font-size: Tokens.text-small;
+                font-weight: Tokens.weight-title;
+                accessible-role: none;
+            }
+
+            Words {
+                horizontal-stretch: 1;
+                horizontal-alignment: right;
+                text: Studio.saving-left;
+                color: Tokens.soft;
+                font-size: Tokens.text-small;
+                accessible-role: none;
+            }
+        }
+    }
+
+    Tool {
+        icon: Icons.close;
+        tip: "Stop saving";
+        clicked => { Studio.cancel-saving(); }
+    }
+}

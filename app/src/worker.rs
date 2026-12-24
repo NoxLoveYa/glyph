@@ -3,7 +3,10 @@
 use std::{
     borrow::Cow,
     path::PathBuf,
-    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
+    sync::{
+        Arc, Mutex, PoisonError, Weak,
+        mpsc::{Receiver, Sender, TryRecvError, channel},
+    },
 };
 
 use engine::{
@@ -11,12 +14,16 @@ use engine::{
     font::Fonts,
     grid::Grid,
     look::{Font, Look},
-    media::write_png,
+    media::{Saved, write_png},
     render::Renderer,
 };
 use slint::wgpu_30::wgpu;
 
-use crate::settings::Turn;
+use crate::{
+    play::Slot,
+    save::{self, Job, Order, Progress, Tools},
+    settings::Turn,
+};
 
 /// The longest side of a picture and of an exported drawing.
 pub const MOST: u32 = 8192;
@@ -27,7 +34,7 @@ const READABLE_COLUMNS: u32 = 200;
 const MOST_EMPTY: f32 = 0.1;
 const FEWEST_COLUMNS: u32 = 40;
 /// Pixels across for a character in an exported drawing, at least.
-const EXPORTED_CELL: u32 = 12;
+pub const EXPORTED_CELL: u32 = 12;
 /// The longest side of a drawing on the clipboard, where it lies without compression.
 const MOST_COPIED: u32 = 4096;
 /// A look is drawn larger than its card, where characters are too small to have a form of their own.
@@ -40,13 +47,31 @@ const MOST_ON_CARDS: u32 = 640;
 
 pub enum Command {
     Gpu(wgpu::Device, wgpu::Queue),
-    Picture(Frame),
+    Open(Opened),
+    /// The next frame of what was opened last.
+    Frame(Arc<Slot>),
     View(View),
     CopyText,
     CopyPicture,
     Export(PathBuf),
     /// Draws the picture in these looks on cards of this size, when there is nothing else to do.
     Cards(Vec<Look>, (u32, u32)),
+    /// Draws the cards of the frame that is there now.
+    CardsNow,
+    Save(Order, Arc<Job>),
+    /// The frames come with their seconds.
+    Record(Receiver<(f64, Frame)>, Arc<Job>),
+}
+
+pub struct Opened {
+    /// Counts what was opened so far.
+    pub id: u64,
+    /// The first one, and its second.
+    pub frame: Frame,
+    pub seconds: f64,
+    /// A video is read smaller than it is.
+    pub size: (u32, u32),
+    pub turn: Turn,
 }
 
 #[derive(Clone)]
@@ -71,12 +96,21 @@ pub struct Shown {
     pub fitting_cell: u32,
     pub font: Font,
     pub stage: (u32, u32),
+    /// Which of the things opened so far it is, and the second in it.
+    pub id: u64,
+    pub seconds: f64,
 }
+
+/// Has room for one drawing: a newer one takes the place of one the window has not come to yet.
+pub type Showing = Arc<Mutex<Option<Shown>>>;
 
 pub enum Event {
     Fonts(Vec<String>),
-    Shown(Shown),
+    Shown(Showing),
     NotShown(Error),
+    Progress(Progress),
+    /// A video or a recording came to its end, one way or another.
+    Saved(PathBuf, Result<Saved, Error>),
     /// What was copied: "text" or "picture".
     Copied(&'static str, Result<(), Error>),
     Exported(PathBuf, Result<(), Error>),
@@ -93,17 +127,19 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
     let fonts = Fonts::load();
     tell(Event::Fonts(fonts.names()));
     let mut worker = Worker {
-        fonts,
+        fonts: Arc::new(fonts),
         gpu: None,
-        picture: None,
+        opened: None,
+        next: false,
         turn: Turn::default(),
+        recording: Weak::new(),
         view: None,
-        atlas: None,
         aspect: None,
         looks: Vec::new(),
         card: (0, 0),
         undrawn: Vec::new(),
     };
+    let showing = Showing::default();
     loop {
         let first = match commands.try_recv() {
             Ok(first) => first,
@@ -127,22 +163,35 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
         for command in std::iter::once(first).chain(commands.try_iter()) {
             match command {
                 Command::Gpu(device, queue) => {
-                    let (renderer, cards) = (Renderer::new(&device, &queue), Renderer::new(&device, &queue));
-                    worker.gpu = Some(Gpu { device, renderer, cards });
-                    worker.atlas = None;
+                    let (drawer, cards) = (Drawer::new(&device, &queue), Renderer::new(&device, &queue));
+                    worker.gpu = Some(Gpu { device, queue, drawer, cards });
                     worker.set_picture();
+                    worker.set_cards();
                     stale = true;
                 }
-                Command::Picture(frame) => {
-                    worker.picture = Some(frame);
-                    worker.turn = Turn::default();
+                Command::Open(opened) => {
+                    worker.turn = opened.turn;
+                    worker.opened = Some(opened);
+                    worker.next = false;
                     worker.set_picture();
+                    worker.set_cards();
                     stale = true;
+                }
+                Command::Frame(slot) => {
+                    if let Some(opened) = worker.opened.as_mut().filter(|opened| opened.id == slot.id)
+                        && let Some(moment) = slot.take()
+                    {
+                        (opened.frame, opened.seconds) = (moment.frame, moment.seconds);
+                        worker.next = !moment.fresh;
+                        worker.set_picture();
+                        stale = true;
+                    }
                 }
                 Command::View(view) => {
                     if view.turn != worker.turn {
                         worker.turn = view.turn;
                         worker.set_picture();
+                        worker.set_cards();
                     }
                     worker.view = Some(view);
                     stale = true;
@@ -157,6 +206,29 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                         .collect();
                     worker.looks = looks;
                     worker.card = size;
+                }
+                Command::CardsNow => worker.set_cards(),
+                Command::Save(order, job) => {
+                    if let Some(tools) = worker.tools(&job) {
+                        let tell = tell.clone();
+                        std::thread::spawn(move || {
+                            let to = Mutex::new(tell.clone());
+                            let progress =
+                                |progress| to.lock().unwrap_or_else(PoisonError::into_inner)(Event::Progress(progress));
+                            let saved = save::save(&tools, &order, &job, &progress);
+                            tell(Event::Saved(job.path.clone(), saved));
+                        });
+                    }
+                }
+                Command::Record(frames, job) => {
+                    if let Some(tools) = worker.tools(&job) {
+                        worker.recording = Arc::downgrade(&job);
+                        let tell = tell.clone();
+                        std::thread::spawn(move || {
+                            let saved = save::record(&tools, &frames, &job, &|now| tell(Event::Progress(now)));
+                            tell(Event::Saved(job.path.clone(), saved));
+                        });
+                    }
                 }
                 Command::CopyText => {
                     if let Some(copied) = worker.copy_text() {
@@ -183,7 +255,17 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
         }
         if stale {
             match worker.show() {
-                Some(Ok(shown)) => tell(Event::Shown(shown)),
+                Some(Ok(shown)) => {
+                    #[cfg(debug_assertions)]
+                    DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(job) = worker.recording.upgrade() {
+                        worker.tell_view(&job);
+                    }
+                    // Told only when nothing was waiting, or drawings would pile up while the window is busy.
+                    if showing.lock().unwrap_or_else(PoisonError::into_inner).replace(shown).is_none() {
+                        tell(Event::Shown(showing.clone()));
+                    }
+                }
                 Some(Err(e)) => tell(Event::NotShown(e)),
                 None => {}
             }
@@ -191,22 +273,51 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
     }
 }
 
+/// How many drawings there were, for `shots.rs`.
+#[cfg(debug_assertions)]
+pub static DRAWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A renderer and what its atlas is of.
+pub struct Drawer {
+    pub renderer: Renderer,
+    atlas: Option<(Font, String, f32, (u32, u32))>,
+}
+
+impl Drawer {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self { renderer: Renderer::new(device, queue), atlas: None }
+    }
+
+    /// `next` for the frame after the last one drawn.
+    pub fn draw(&mut self, fonts: &Fonts, look: &Look, grid: Grid, next: bool) -> Result<wgpu::Texture, Error> {
+        let cell = (grid.cell_width, grid.cell_height);
+        let wanted = (look.font.clone(), look.characters.clone(), look.line_height, cell);
+        if self.atlas.as_ref() != Some(&wanted) {
+            self.renderer.set_atlas(&fonts.atlas(look, cell)?);
+            self.atlas = Some(wanted);
+        }
+        Ok(if next { self.renderer.draw_next(look, grid) } else { self.renderer.draw(look, grid) })
+    }
+}
+
 struct Gpu {
     device: wgpu::Device,
-    renderer: Renderer,
+    queue: wgpu::Queue,
+    drawer: Drawer,
     /// Has a small copy of the picture and atlases of its own, so that the cards take nothing from the drawing.
     cards: Renderer,
 }
 
 struct Worker {
-    fonts: Fonts,
+    fonts: Arc<Fonts>,
     gpu: Option<Gpu>,
     /// As it was read, and how it is turned on the GPU.
-    picture: Option<Frame>,
+    opened: Option<Opened>,
     turn: Turn,
+    /// It follows the one drawn last.
+    next: bool,
     view: Option<View>,
-    /// What the renderer's atlas is of.
-    atlas: Option<(Font, String, f32, (u32, u32))>,
+    recording: Weak<Job>,
     /// The last height of a cell by its width, and what it is of.
     aspect: Option<(Font, f32, f32)>,
     looks: Vec<Look>,
@@ -216,13 +327,30 @@ struct Worker {
 }
 
 impl Worker {
-    /// Gives the picture to the GPU as it is turned now. All cards are to be drawn again.
+    /// Gives the picture to the GPU as it is turned now.
     fn set_picture(&mut self) {
-        let (Some(picture), Some(gpu)) = (&self.picture, &mut self.gpu) else { return };
-        let picture = turned(picture, self.turn);
-        gpu.renderer.set_picture(&picture);
-        gpu.cards.set_picture(&smaller(&picture, MOST_ON_CARDS));
+        let (Some(opened), Some(gpu)) = (&self.opened, &mut self.gpu) else { return };
+        gpu.drawer.renderer.set_picture(&turned(&opened.frame, self.turn));
+    }
+
+    /// The same for the cards, all of which are to be drawn again.
+    fn set_cards(&mut self) {
+        let (Some(opened), Some(gpu)) = (&self.opened, &mut self.gpu) else { return };
+        gpu.cards.set_picture(&turned(&smaller(&opened.frame, MOST_ON_CARDS), self.turn));
         self.undrawn = self.looks.iter().rev().cloned().collect();
+    }
+
+    /// What a job draws with, which is told how.
+    fn tools(&self, job: &Job) -> Option<Tools> {
+        self.tell_view(job);
+        let gpu = self.gpu.as_ref()?;
+        Some(Tools { device: gpu.device.clone(), queue: gpu.queue.clone(), fonts: self.fonts.clone() })
+    }
+
+    fn tell_view(&self, job: &Job) {
+        if let Some(view) = &self.view {
+            *job.view.lock().unwrap_or_else(PoisonError::into_inner) = (view.look.clone(), view.turn);
+        }
     }
 
     fn draw_card(&mut self, look: &Look) -> Option<wgpu::Texture> {
@@ -265,14 +393,15 @@ impl Worker {
             None => filling(picture, fitting, aspect, view.stage),
         };
         let drawn = if view.original {
-            Ok(self.gpu.as_ref()?.renderer.original(look, grid.size()))
+            Ok(self.gpu.as_ref()?.drawer.renderer.original(look, grid.size()))
         } else {
-            self.draw(look, grid)?
+            self.gpu.as_mut()?.drawer.draw(&self.fonts, look, grid, self.next)
         };
         // Waiting for the GPU here is what keeps a fast drag from piling up drawings.
         let _ = self.gpu.as_ref()?.device.poll(wgpu::PollType::wait_indefinitely());
         let part = |room: u32, size: u32| room as f32 / size as f32;
         let (width, height) = grid.size();
+        let (id, seconds) = self.opened.as_ref().map(|opened| (opened.id, opened.seconds))?;
         Some(drawn.map(|texture| Shown {
             texture,
             grid,
@@ -283,13 +412,15 @@ impl Worker {
             fitting_cell: fitting.cell_width,
             font: look.font.clone(),
             stage: view.stage,
+            id,
+            seconds,
         }))
     }
 
     fn copy_text(&mut self) -> Option<Result<(), Error>> {
         self.view.as_mut()?.original = false;
         Some(self.show()?.and_then(|_| {
-            let text = self.gpu.as_ref().map(|gpu| gpu.renderer.text()).unwrap_or_default();
+            let text = self.gpu.as_ref().map(|gpu| gpu.drawer.renderer.text()).unwrap_or_default();
             let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
             copied.map_err(|e| Error { message: "Glyph couldn't copy the text. Try again.", detail: e.to_string() })
         }))
@@ -307,20 +438,18 @@ impl Worker {
     fn export(&mut self, most: u32) -> Option<Result<Frame, Error>> {
         let look = self.view.clone()?.look;
         let picture = self.size()?;
-        let width = picture.0.max(look.columns * EXPORTED_CELL).min(most);
         let aspect = match self.aspect(&look) {
             Ok(aspect) => aspect,
             Err(e) => return Some(Err(e)),
         };
-        let drawn = self.draw(&look, largest(picture, look.columns, aspect, (width, most)))?;
-        let renderer = &self.gpu.as_ref()?.renderer;
-        Some(drawn.map(|_| renderer.read()))
+        let drawer = &mut self.gpu.as_mut()?.drawer;
+        let drawn =
+            drawer.draw(&self.fonts, &look, exported(picture, look.columns, aspect, EXPORTED_CELL, most), false);
+        Some(drawn.map(|_| drawer.renderer.read()))
     }
 
     fn size(&self) -> Option<(u32, u32)> {
-        let upright = self.picture.as_ref().map(|picture| (picture.width, picture.height));
-        upright
-            .map(|(width, height)| if self.turn.quarters.is_multiple_of(2) { (width, height) } else { (height, width) })
+        self.opened.as_ref().map(|opened| self.turn.size(opened.size))
     }
 
     fn aspect(&mut self, look: &Look) -> Result<f32, Error> {
@@ -333,23 +462,9 @@ impl Worker {
         self.aspect = Some((look.font.clone(), look.line_height, aspect));
         Ok(aspect)
     }
-
-    fn draw(&mut self, look: &Look, grid: Grid) -> Option<Result<wgpu::Texture, Error>> {
-        let renderer = &mut self.gpu.as_mut()?.renderer;
-        let cell = (grid.cell_width, grid.cell_height);
-        let wanted = (look.font.clone(), look.characters.clone(), look.line_height, cell);
-        if self.atlas.as_ref() != Some(&wanted) {
-            match self.fonts.atlas(look, cell) {
-                Ok(atlas) => renderer.set_atlas(&atlas),
-                Err(e) => return Some(Err(e)),
-            }
-            self.atlas = Some(wanted);
-        }
-        Some(Ok(renderer.draw(look, grid)))
-    }
 }
 
-fn turned(frame: &Frame, turn: Turn) -> Cow<'_, Frame> {
+pub fn turned(frame: &Frame, turn: Turn) -> Cow<'_, Frame> {
     if turn == Turn::default() {
         return Cow::Borrowed(frame);
     }
@@ -396,7 +511,7 @@ pub fn smaller(frame: &Frame, most: u32) -> Cow<'_, Frame> {
 }
 
 /// The grid with the largest cells that lies within `room`, as far as whole pixels go.
-fn largest(picture: (u32, u32), columns: u32, aspect: f32, room: (u32, u32)) -> Grid {
+pub fn largest(picture: (u32, u32), columns: u32, aspect: f32, room: (u32, u32)) -> Grid {
     let mut width = room.0;
     loop {
         let grid = Grid::new(picture, columns, aspect, width);
@@ -405,6 +520,12 @@ fn largest(picture: (u32, u32), columns: u32, aspect: f32, room: (u32, u32)) -> 
         }
         width = (grid.cell_width - 1) * grid.columns;
     }
+}
+
+/// The grid of a drawing for a file: as wide as the picture, with characters at least `cell` pixels wide, and its longest
+/// side at most `most`.
+pub fn exported(picture: (u32, u32), columns: u32, aspect: f32, cell: u32, most: u32) -> Grid {
+    largest(picture, columns, aspect, (picture.0.max(columns * cell).min(most), most))
 }
 
 /// Cells a pixel wider than those that fit if these leave too much of the stage empty.
