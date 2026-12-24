@@ -3,7 +3,7 @@
 use std::{env, fmt::Write as _, fs, path::PathBuf};
 
 /// Every line `app.iss` must have, but the switches: the constant in `src/app.rs` has the same name in capitals.
-const TEXTS: [&str; 11] = [
+const TEXTS: [&str; 14] = [
     "AppName",
     "AppVersion",
     "AppPublisher",
@@ -11,6 +11,9 @@ const TEXTS: [&str; 11] = [
     "AppExe",
     "AppDir",
     "DataDir",
+    "DataFile1",
+    "DataFile2",
+    "LockFile",
     "WaitText",
     "DoneText",
     "KeepText",

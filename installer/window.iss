@@ -2,7 +2,7 @@
 ; - installs the window without a package as {app}\uninstall.exe, which the settings of Windows start,
 ; - closes the running app, and stops before anything is changed when a file of it can't be replaced,
 ; - tells the window what happens,
-; - deletes the data folder for /DELETEDATA.
+; - deletes the app's files in its data folder for /DELETEDATA.
 ; It uses event attributes, so the script can have the same event functions; they run after these. Theirs to use:
 ; - SayWhy('A sentence.') before a failure of their own: the window shows it.
 ; - DeletesData, in uninstall events: set it to False and the data stays.
@@ -201,32 +201,72 @@ begin
   end;
 end;
 
-{ A link stays, with what is behind it: the folder itself or one in it. }
+function IsNumber(const Text: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := Text <> '';
+  for I := 1 to Length(Text) do
+    if (Text[I] < '0') or (Text[I] > '9') then
+      Result := False;
+end;
+
+{ The file the app saves, or what it leaves beside it: see app.iss. }
+function IsSaved(const Name, Saved: String): Boolean;
+var
+  Rest, Id: String;
+  Dash: Integer;
+begin
+  Result := CompareText(Name, Saved) = 0;
+  if Result or (CompareText(Copy(Name, 1, Length(Saved) + 1), Saved + '.') <> 0) then
+    Exit;
+  Rest := Lowercase(Copy(Name, Length(Saved) + 2, Length(Name)));
+  if Rest = 'bak' then
+    Result := True
+  else if Copy(Rest, Length(Rest) - 3, 4) = '.bak' then
+    Result := IsNumber(Copy(Rest, 1, Length(Rest) - 4))
+  else if Copy(Rest, Length(Rest) - 4, 5) = '.part' then
+  begin
+    Id := Copy(Rest, 1, Length(Rest) - 5);
+    Dash := Pos('-', Id);
+    if Dash = 0 then
+      Result := IsNumber(Id)
+    else
+      Result := IsNumber(Copy(Id, 1, Dash - 1)) and IsNumber(Copy(Id, Dash + 1, Length(Id)));
+  end;
+end;
+
+{ installed.rs has the same rule: keep them alike. }
+function IsOwnFile(const Name: String): Boolean;
+begin
+  Result := (CompareText(Name, '{#LockFile}') = 0) or IsSaved(Name, '{#DataFile1}') or IsSaved(Name, '{#DataFile2}');
+end;
+
+{ Only the app's own files go, then the folder if that left it empty: somebody may have saved a picture there. A folder
+  inside is not entered. A data folder that is a link stays, with what is behind it. }
 procedure DeleteData(const Data: String);
 var
   Found: TFindRec;
-  Path: String;
-  IsDir, Kept: Boolean;
+  Kept: Boolean;
 begin
   Kept := IsLink(Data);
   if not Kept and FindFirst(Data + '\*', Found) then
     try
       repeat
-        Path := Data + '\' + Found.Name;
-        IsDir := Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0;
-        if (Found.Name = '.') or (Found.Name = '..') then
-          Continue;
-        if (IsDir and (Found.Attributes and ReparsePoint <> 0)) or not DelTree(Path, IsDir, True, True) then
-        begin
-          Log('Not deleted: ' + Path);
-          Kept := True;
-        end;
+        if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) and IsOwnFile(Found.Name) then
+          if not DeleteFile(Data + '\' + Found.Name) then
+          begin
+            Log('Not deleted: ' + Data + '\' + Found.Name);
+            Kept := True;
+          end;
       until not FindNext(Found);
     finally
       FindClose(Found);
     end;
-  if Kept or not RemoveDir(Data) then
-    TellWindow('kept ' + Data);
+  if Kept then
+    TellWindow('kept ' + Data)
+  else
+    RemoveDir(Data);
 end;
 
 <event('CurUninstallStepChanged')>

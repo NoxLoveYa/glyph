@@ -67,25 +67,41 @@ pub fn in_use(file: &Path) -> bool {
     opened.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
 }
 
-/// The folder the app writes to, when there is one.
+/// The folder the app writes to, when a file of the app is in it.
 pub fn data() -> Option<PathBuf> {
     let folder = app::folder(app::DATA_DIR);
-    (!app::DATA_DIR.is_empty() && folder.is_dir()).then_some(folder)
+    (!app::DATA_DIR.is_empty() && own_files(&folder).next().is_some()).then_some(folder)
 }
 
-/// The bytes in a folder. Links are not followed.
+/// The bytes of the app's files in its folder.
 pub fn size(folder: &Path) -> u64 {
+    own_files(folder).map(|file| file.len()).sum()
+}
+
+fn own_files(folder: &Path) -> impl Iterator<Item = fs::Metadata> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     entries
-        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
-        .map(|(path, about)| {
-            if about.is_dir() {
-                size(&path)
-            } else if about.is_file() {
-                about.len()
-            } else {
-                0
-            }
-        })
-        .sum()
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_own))
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(fs::Metadata::is_file)
+}
+
+/// The rule of `IsOwnFile` in window.iss, which deletes them: keep them alike.
+fn is_own(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let beside = |rest: &str| {
+        let part = |id: &str| match id.split_once('-') {
+            Some((first, second)) => number(first) && number(second),
+            None => number(id),
+        };
+        rest == "bak"
+            || rest.strip_suffix(".bak").is_some_and(number)
+            || rest.strip_suffix(".part").is_some_and(part)
+    };
+    let saved = |file: &str| {
+        let rest = name.strip_prefix(file);
+        rest.is_some_and(|rest| rest.is_empty() || rest.strip_prefix('.').is_some_and(beside))
+    };
+    name == app::LOCK_FILE || saved(app::DATA_FILE1) || saved(app::DATA_FILE2)
 }

@@ -19,6 +19,12 @@
 #define AppDir "{localappdata}\Programs\Glyph"
 #define DataDir "{userappdata}\Glyph"
 
+; Its own files in DataDir: "Delete my data" removes no others. Beside the two it saves it also leaves <name>.bak,
+; <name>.<number>.bak and <name>.<number>.part (or .<number>-<number>.part).
+#define DataFile1 "settings.json"
+#define DataFile2 "looks.json"
+#define LockFile "lock"
+
 ; Glyph has no argument that ends it: people are asked to close it.
 #define QuitArgument ""
 

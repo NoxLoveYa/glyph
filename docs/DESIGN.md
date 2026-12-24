@@ -29,7 +29,7 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `app/src/shots.rs` | Debug builds: photographs the window from inside, by the script named in `GLYPH_SHOTS` |
 | `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `compare.slint` and `crop.slint` what lies over it, `player.slint` the row under it for what moves, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `settings.slint` the settings and the licences, `state.slint` what both sides share |
 | `docs/images/` | The pictures of the README, made with Glyph from public domain sources |
-| `installer/` | The setup: the installer window of `native-ui-kit` around Inno Setup. `app.iss` holds what is Glyph's own |
+| `installer/` | The setup: the installer window of `native-ui-kit` around Inno Setup. `app.iss` holds what is Glyph's own. `test.ps1` installs and removes a copy of it for real |
 | `ci/ffmpeg/`, `.github/workflows/ffmpeg.yml` | The `ffmpeg.exe` that ships: built from pinned sources, static, GPL-3.0 |
 | `scripts/release.ps1`, `scripts/third-party.ps1` | The files of a release; `THIRD-PARTY.md` from `about.toml` and `about.hbs` |
 
@@ -243,6 +243,10 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - A cancelled `Movie` is no error: `write` drops the frame (ask `cancelled` whether to go on), `finish` says
   `Saved::Cancelled` and the file at the path stays as it was.
 - A camera's frames come when they come, timed from the start; a `Movie` has a constant rate.
+- "Delete my data" deletes only the files named in `installer/app.iss` and what is left beside them, never a folder's
+  content: somebody may have saved a picture there. A new file in `%APPDATA%\Glyph` goes on that list.
+- The setup replaces or removes a desktop shortcut only if it leads to the installed `glyph.exe`. Where another one has
+  the name, it stays and Glyph gets none.
 
 ## Steps
 
