@@ -1,0 +1,230 @@
+import {
+    Bar, Button, ButtonKind, ChoiceCard, ChoiceCards, Dock, Frame, Ground, H1, Head, Label, Link, Progress, Shell,
+    SmallWindow, Soft, StageScreen, Switch, Tokens
+} from "@nuk/nuk.slint";
+
+export { ChoiceCard, Frame, Shell, Tokens }
+
+export enum Page { ask, work, done, failed }
+
+// What a page says; src/words.rs has the words.
+export struct Screen {
+    page: Page,
+    title: string,
+    text: string,
+    // A small line under it, and what can be done about it.
+    note: string,
+    link: string,
+    main: string,
+    // The quiet button before it.
+    other: string,
+}
+
+export struct SetupSwitch {
+    text: string,
+    on: bool,
+}
+
+export global Setup {
+    in property <string> bar;
+    // As large as `icon-size` times the scale of the window, so that it is drawn pixel for pixel.
+    in property <image> icon;
+    out property <length> icon-size: 64px;
+    in property <Screen> screen;
+    in property <[SetupSwitch]> switches;
+    // What happens to the data of the app: keep it, delete it. Empty: nothing to ask.
+    in property <[ChoiceCard]> choices;
+    in property <int> choice;
+    in property <string> doing;
+    in property <string> amount;
+    in property <float> progress;
+    in property <bool> unknown;
+
+    callback main();
+    callback other();
+    callback link();
+    callback chosen(int);
+}
+
+// The app: its icon, its name and what happens to it. The same place on every page.
+component Poster inherits Rectangle {
+    x: Tokens.gutter;
+    y: 0px;
+    width: Tokens.window-width - 2 * Tokens.gutter;
+    height: Tokens.window-height - Tokens.bar - Tokens.dock;
+    property <length> icon-space: Setup.icon-size + 14px;
+    // Without the icon when a long name and a long error need its place.
+    property <bool> crowded: words.preferred-height + root.icon-space > root.height - 8px;
+    // It stands still when the words under the name change, unless they need the room.
+    property <length> top: root.crowded ? 0px : max(0px, min(36px, root.height - words.preferred-height - root.icon-space - 16px));
+
+    if !root.crowded: Image {
+        x: 0px;
+        y: root.top;
+        width: Setup.icon-size;
+        height: Setup.icon-size;
+        source: Setup.icon;
+    }
+
+    words := VerticalLayout {
+        y: root.crowded ? 0px : root.top + root.icon-space;
+        height: self.preferred-height;
+
+        H1 {
+            // Two lines for a long name.
+            max-height: 2 * 47px;
+            text: Setup.screen.title;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+
+        if Setup.screen.text != "": VerticalLayout {
+            padding-top: 2px;
+
+            Soft {
+                text: Setup.screen.text;
+                font-size: Tokens.text-sub;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+        }
+
+        if Setup.screen.note != "": HorizontalLayout {
+            height: 32px;
+            padding-top: 8px;
+            spacing: 5px;
+            alignment: start;
+
+            Label {
+                min-width: 0px;
+                text: Setup.screen.note;
+                overflow: elide;
+                accessible-live-region: polite;
+            }
+
+            if Setup.screen.link != "": Link {
+                small: true;
+                text: Setup.screen.link;
+                clicked => { Setup.link(); }
+            }
+        }
+    }
+}
+
+component Actions inherits HorizontalLayout {
+    public function focus-main() { main.focus(); }
+
+    horizontal-stretch: 0;
+    cross-axis-alignment: center;
+    spacing: Tokens.gap;
+
+    if Setup.screen.other != "": Button {
+        text: Setup.screen.other;
+        kind: ButtonKind.quiet;
+        on: Ground.sheet;
+        clicked => { Setup.other(); }
+    }
+
+    main := Button {
+        text: Setup.screen.main;
+        kind: ButtonKind.main;
+        clicked => { Setup.main(); }
+    }
+}
+
+component AskPage inherits StageScreen {
+    property <bool> chooses: Setup.choices.length > 0;
+
+    entered => { actions.focus-main(); }
+
+    if !root.chooses: Poster { }
+
+    if root.chooses: Head {
+        y: 0px;
+        title: Setup.screen.title;
+        sub: Setup.screen.text;
+    }
+
+    if root.chooses: ChoiceCards {
+        x: root.stage-left;
+        // In the middle of the stage.
+        y: root.stage-top + max(12px, (root.stage-height - self.height) / 2);
+        width: root.stage-width;
+        name: Setup.screen.title;
+        cards: Setup.choices;
+        current: Setup.choice;
+        picked(i) => { Setup.chosen(i); }
+    }
+
+    Dock {
+        sheet: true;
+
+        HorizontalLayout {
+            spacing: 24px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+
+                for switch in Setup.switches: HorizontalLayout {
+                    alignment: start;
+
+                    Switch {
+                        text: switch.text;
+                        checked: switch.on;
+                        toggled(on) => { switch.on = on; }
+                    }
+                }
+            }
+
+            actions := Actions { }
+        }
+    }
+}
+
+component WorkPage inherits StageScreen {
+    Poster { }
+
+    Dock {
+        sheet: true;
+
+        VerticalLayout {
+            alignment: center;
+
+            Progress {
+                label: Setup.doing;
+                text: Setup.amount;
+                value: Setup.progress;
+                unknown: Setup.unknown;
+            }
+        }
+    }
+}
+
+component EndPage inherits StageScreen {
+    entered => { actions.focus-main(); }
+
+    Poster { }
+
+    Dock {
+        sheet: true;
+
+        HorizontalLayout {
+            Rectangle { horizontal-stretch: 1; }
+
+            actions := Actions { }
+        }
+    }
+}
+
+export component SetupWindow inherits SmallWindow {
+    title: Setup.bar;
+    icon: Setup.icon;
+
+    Bar { name: Setup.bar; }
+
+    if Setup.screen.page == Page.ask: AskPage { }
+    if Setup.screen.page == Page.work: WorkPage { }
+    if Setup.screen.page == Page.done: EndPage { }
+    if Setup.screen.page == Page.failed: EndPage { }
+}

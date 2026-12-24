@@ -1,0 +1,50 @@
+name: ffmpeg
+
+# Builds the ffmpeg.exe that Glyph ships from the pinned sources in ci/ffmpeg/versions.env. The artifact `ffmpeg` is
+# what scripts/release.ps1 takes: ffmpeg.exe, its sources, BUILD-INFO.txt and the licence texts.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - ci/ffmpeg/**
+      - .github/workflows/ffmpeg.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the tools
+        run: |
+          . ci/ffmpeg/versions.env
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+
+      - name: Build
+        run: bash ci/ffmpeg/build.sh
+
+      - name: Summary
+        run: |
+          {
+            echo '### ffmpeg'
+            echo '```'
+            sha256sum ffmpeg-out/ffmpeg.exe ffmpeg-out/ffmpeg-sources-*.tar.xz
+            ls -l ffmpeg-out/ffmpeg.exe ffmpeg-out/ffmpeg-sources-*.tar.xz
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffmpeg
+          path: ffmpeg-out
+          if-no-files-found: error
+          retention-days: 90

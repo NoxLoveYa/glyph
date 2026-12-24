@@ -1,6 +1,7 @@
 //! What the tests of the media parts share.
 
 use std::path::PathBuf;
+use std::process::Command;
 
 use super::process::ffmpeg;
 
@@ -17,7 +18,17 @@ impl Folder {
     /// Makes a file with FFmpeg: `arguments` is everything before its name.
     pub fn make(&self, name: &str, arguments: &[&str]) -> PathBuf {
         let path = self.0.join(name);
-        let status = ffmpeg().args(arguments).arg(&path).status().unwrap();
+        // The FFmpeg that Glyph ships is tested with files it can't always write itself: GLYPH_TEST_MAKER names a full
+        // one to make them.
+        let mut command = match std::env::var_os("GLYPH_TEST_MAKER") {
+            Some(maker) => {
+                let mut command = Command::new(maker);
+                command.args(["-hide_banner", "-loglevel", "error"]);
+                command
+            }
+            None => ffmpeg(),
+        };
+        let status = command.args(arguments).arg(&path).status().unwrap();
         assert!(status.success(), "{name}");
         path
     }
