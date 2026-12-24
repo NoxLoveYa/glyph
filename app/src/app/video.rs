@@ -44,7 +44,7 @@ pub fn look_at(path: PathBuf) -> Result<(PathBuf, Found), Error> {
     let found = match probe(&path)? {
         Media::Picture => Found::Picture(read_picture(&path, MOST)?),
         Media::Video(clip) => {
-            let most = play::most((clip.width, clip.height), 0);
+            let most = play::most(clip.width.max(clip.height), clip.width, 0);
             let (reel, frame) = Reel::open(clip, most)?;
             Found::Video(reel, frame)
         }
@@ -251,7 +251,8 @@ impl App {
     /// Reads the video as sharp as so many columns need.
     pub(super) fn sharpen(state: &State, columns: u32) {
         if let (Some(player), Some(clip)) = (&state.moving.player, &state.moving.clip) {
-            let most = play::most(state.turn.size((clip.width, clip.height)), columns);
+            let (width, _) = state.turn.size((clip.width, clip.height));
+            let most = play::most(clip.width.max(clip.height), width, columns);
             player.set(|wanted| wanted.most = most);
         }
     }

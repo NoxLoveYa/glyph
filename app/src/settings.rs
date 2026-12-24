@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use engine::look::Look;
 use serde::{Deserialize, Serialize};
 
+use crate::crop::Crop;
+
 /// Changes of the same control within this time are one step: letters typed, an arrow key held down.
 const ONE_GO: Duration = Duration::from_secs(1);
 const MOST_STEPS: usize = 500;
@@ -25,9 +27,10 @@ impl Default for Settings {
     }
 }
 
-/// How the picture is turned: quarters clockwise, then left and right swapped.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How the picture is cut and turned: first the crop, then quarters clockwise, then left and right swapped.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Turn {
+    pub crop: Crop,
     pub quarters: u8,
     pub flipped: bool,
 }
@@ -38,8 +41,26 @@ impl Turn {
         Self { quarters: (self.quarters + if clockwise != self.flipped { 1 } else { 3 }) % 4, ..self }
     }
 
+    /// Without the crop.
+    pub fn whole(self) -> Self {
+        Self { crop: Crop::default(), ..self }
+    }
+
+    /// A part of the picture as the file has it, where it is seen.
+    pub fn seen(self, crop: Crop) -> Crop {
+        let turned = (0..self.quarters).fold(crop, |crop, _| crop.quarter());
+        if self.flipped { turned.flip() } else { turned }
+    }
+
+    /// The way back.
+    pub fn unseen(self, crop: Crop) -> Crop {
+        let turned = if self.flipped { crop.flip() } else { crop };
+        (self.quarters..4).fold(turned, |crop, _| crop.quarter())
+    }
+
     /// What a picture of this size becomes.
-    pub fn size(self, (width, height): (u32, u32)) -> (u32, u32) {
+    pub fn size(self, size: (u32, u32)) -> (u32, u32) {
+        let (_, _, width, height) = self.crop.pixels(size);
         if self.quarters.is_multiple_of(2) { (width, height) } else { (height, width) }
     }
 }
@@ -152,8 +173,11 @@ mod tests {
 
     #[test]
     fn a_quarter_turns_what_is_seen() {
-        let flipped = Turn { quarters: 0, flipped: true };
+        let flipped = Turn { flipped: true, ..Turn::default() };
         assert_eq!(flipped.quarter(true).quarters, 3);
         assert_eq!(flipped.quarter(true).quarter(false), flipped);
+        let crop = Crop { left: 0.0, top: 0.25, right: 0.5, bottom: 1.0 };
+        let turn = flipped.quarter(true);
+        assert_eq!(turn.unseen(turn.seen(crop)), crop);
     }
 }

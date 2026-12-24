@@ -114,6 +114,7 @@ pub struct Shown {
     pub fitting_cell: u32,
     pub font: Font,
     pub stage: (u32, u32),
+    pub turn: Turn,
     /// Which of the things opened so far it is, and the second in it.
     pub id: u64,
     pub seconds: f64,
@@ -441,6 +442,7 @@ impl Worker {
             fitting_cell: fitting.cell_width,
             font: look.font.clone(),
             stage: view.stage,
+            turn: view.turn,
             id,
             seconds,
         }))
@@ -514,7 +516,8 @@ pub fn turned(frame: &Frame, turn: Turn) -> Cow<'_, Frame> {
     if turn == Turn::default() {
         return Cow::Borrowed(frame);
     }
-    let from = (frame.width as usize, frame.height as usize);
+    let [left, top, wide, high] = <[u32; 4]>::from(turn.crop.pixels((frame.width, frame.height))).map(|v| v as usize);
+    let from = (wide, high);
     let (width, height) = if turn.quarters.is_multiple_of(2) { from } else { (from.1, from.0) };
     let pixels = frame.rgba.as_chunks::<4>().0;
     let mut rgba = Vec::with_capacity(frame.rgba.len());
@@ -527,7 +530,7 @@ pub fn turned(frame: &Frame, turn: Turn) -> Cow<'_, Frame> {
                 2 => (from.0 - 1 - x, from.1 - 1 - y),
                 _ => (from.0 - 1 - y, x),
             };
-            rgba.extend_from_slice(&pixels[y * from.0 + x]);
+            rgba.extend_from_slice(&pixels[(top + y) * frame.width as usize + left + x]);
         }
     }
     Cow::Owned(Frame { width: width as u32, height: height as u32, rgba })
@@ -586,17 +589,24 @@ fn readable_columns(picture: (u32, u32), aspect: f32, stage: (u32, u32)) -> u32 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crop::Crop;
 
     #[test]
     fn a_picture_turns_and_shrinks() {
         let frame =
             |width, height, values: &[u8]| Frame { width, height, rgba: values.iter().flat_map(|v| [*v; 4]).collect() };
         let picture = frame(3, 2, &[1, 2, 3, 4, 5, 6]);
-        let turn = |quarters, flipped| turned(&picture, Turn { quarters, flipped }).into_owned();
+        let turn = |quarters, flipped| turned(&picture, Turn { quarters, flipped, ..Turn::default() }).into_owned();
         assert_eq!(turn(1, false), frame(2, 3, &[4, 1, 5, 2, 6, 3]));
         assert_eq!(turn(2, false), frame(3, 2, &[6, 5, 4, 3, 2, 1]));
         assert_eq!(turn(3, false), frame(2, 3, &[3, 6, 2, 5, 1, 4]));
         assert_eq!(turn(1, true), frame(2, 3, &[1, 4, 2, 5, 3, 6]));
+        // 2 3 over 5 6.
+        let crop = Crop { left: 1.0 / 3.0, ..Crop::default() };
+        let cut = |quarters, flipped| Turn { crop, quarters, flipped };
+        assert_eq!(*turned(&picture, cut(0, false)), frame(2, 2, &[2, 3, 5, 6]));
+        assert_eq!(*turned(&picture, cut(1, true)), frame(2, 2, &[2, 5, 3, 6]));
+        assert_eq!(cut(1, true).size((300, 100)), (100, 200), "of a video that is read smaller");
         assert_eq!(*smaller(&frame(4, 2, &[0, 4, 8, 8, 0, 4, 8, 8]), 2), frame(2, 1, &[2, 8]));
         assert_eq!(*smaller(&frame(5, 1, &[1, 3, 5, 7, 9]), 2), frame(1, 1, &[3]));
     }

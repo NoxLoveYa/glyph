@@ -187,8 +187,8 @@ export component KeySheet inherits Dialog {
 
         for row in [
             { keys: ["D"], does: root.video ? "Compare with the original" : "Compare with the original; arrows move the line" },
-            { keys: ["Ctrl", "O"], does: "Open a picture or a video" },
-            { keys: ["Ctrl", "V"], does: "Paste a picture or a copied file" },
+            { keys: ["C"], does: "Crop; Enter applies it" },
+            { keys: ["Ctrl", "O"], does: "Open a file; Ctrl+V pastes a picture or a file" },
             { keys: ["Ctrl", "S"], does: "Export; Enter takes what was chosen last" },
             { keys: ["Ctrl", "C"], does: "Copy as text; with Shift as a picture" },
             { keys: ["Ctrl", "Z"], does: "Undo; Ctrl+Y redoes" },

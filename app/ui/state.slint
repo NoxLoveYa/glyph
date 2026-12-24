@@ -87,6 +87,17 @@ export global Studio {
     // Left of a line the original, right of it the drawing; and where the line is on what is seen of them, 0 to 1.
     in-out property <bool> compare;
     in-out property <float> line-at: 0.5;
+    // A frame over the whole picture says which part is kept: its edges on it, 0 to 1. It shows once that is drawn.
+    in property <bool> cropping;
+    in property <bool> crop-ready;
+    in property <float> crop-left;
+    in property <float> crop-top;
+    in property <float> crop-right: 1;
+    in property <float> crop-bottom: 1;
+    // "1280 by 720 pixels"
+    in property <string> crop-size;
+    // 0 Free, 1 Original, 2 Square, 3 16:9, 4 9:16, 5 4:5.
+    in property <int> crop-shape;
     // The drawing has the whole screen.
     in property <bool> full;
     // A file is held over the window.
@@ -162,6 +173,15 @@ export global Studio {
     callback set-full(bool);
     // 0 to the left, 1 to the right, 2 left and right swapped.
     callback turn(int);
+    callback start-crop();
+    // Keeps the part (true), or leaves everything as it was.
+    callback end-crop(bool);
+    // After `grab`: which edges, -1 left or upper, 1 right or lower, 0 neither, and how far since then, in parts of the
+    // whole picture.
+    callback grab-crop();
+    callback drag-crop(int, int, float, float);
+    callback shape-crop(int);
+    callback reset-crop();
     callback apply-look(int);
     callback surprise();
     // Saves a new look with this name, or gives it to the card `named`.

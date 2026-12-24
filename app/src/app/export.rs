@@ -11,7 +11,10 @@ impl App {
     /// Opens the dialog, if there is something to save now.
     pub fn ask_export(&self) {
         self.with(|studio| {
-            let busy = studio.get_exporting() || studio.get_saving() || studio.get_kind() == Kind::Camera;
+            let busy = studio.get_exporting()
+                || studio.get_saving()
+                || studio.get_cropping()
+                || studio.get_kind() == Kind::Camera;
             if studio.get_open() && !busy {
                 self.say_export(studio);
                 studio.set_asking_export(true);
@@ -48,7 +51,7 @@ impl App {
     }
 
     /// Shows what is chosen and what that gives.
-    fn say_export(&self, studio: &Studio) {
+    pub(super) fn say_export(&self, studio: &Studio) {
         let sound = self.has_sound();
         let state = self.state();
         let video = studio.get_kind() == Kind::Video;

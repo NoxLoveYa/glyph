@@ -14,6 +14,7 @@ use slint::{CloseRequestResponse, ComponentHandle, GraphicsAPI, RenderingState, 
 use app::App;
 
 mod app;
+mod crop;
 mod export;
 mod looks;
 mod play;
@@ -107,8 +108,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let to = app.clone();
     window.on_save(move || to.save());
+    let (to, over) = (app.clone(), window.as_weak());
+    window.global::<Shell>().on_escape(move || {
+        if over.unwrap().global::<Studio>().get_cropping() { to.end_crop(false) } else { to.set_full(false) }
+    });
     let to = app.clone();
-    window.global::<Shell>().on_escape(move || to.set_full(false));
+    studio.on_start_crop(move || to.start_crop());
+    let to = app.clone();
+    studio.on_end_crop(move |apply| to.end_crop(apply));
+    let to = app.clone();
+    studio.on_grab_crop(move || to.grab_crop());
+    let to = app.clone();
+    studio.on_drag_crop(move |at_x, at_y, x, y| to.drag_crop((at_x, at_y), (x, y)));
+    let to = app.clone();
+    studio.on_shape_crop(move |i| to.shape_crop(i));
+    let to = app.clone();
+    studio.on_reset_crop(move || to.reset_crop());
     let to = app.clone();
     window.window().on_close_requested(move || {
         if !to.may_close() {

@@ -2,6 +2,7 @@ import {
     Button, FocusMode, Ground, Icons, Segments, Shell, StageScreen, ToggleChips, Tokens
 } from "@nuk/nuk.slint";
 import { Adjust } from "adjust.slint";
+import { CropPanel } from "crop.slint";
 import { Fonts } from "fonts.slint";
 import { Looks } from "looks.slint";
 import { Dial, Glyphs, Tool } from "parts.slint";
@@ -38,13 +39,14 @@ export component StudioScreen inherits StageScreen {
         height: root.room - self.y - root.gap - root.player - root.strip - root.bottom;
     }
 
-    if Studio.kind != Kind.picture: Player {
+    // Nothing is recorded or taken from a camera while it is cropped.
+    if Studio.kind == Kind.video || (Studio.kind == Kind.camera && !Studio.cropping): Player {
         x: root.stage-left;
         y: root.room - root.bottom - root.strip - root.player;
         width: root.stage-width;
     }
 
-    HorizontalLayout {
+    if !Studio.cropping: HorizontalLayout {
         x: root.stage-left;
         y: root.room - root.bottom - root.strip;
         width: root.stage-width;
@@ -104,7 +106,13 @@ export component StudioScreen inherits StageScreen {
         }
     }
 
-    Segments {
+    if Studio.cropping: CropPanel {
+        x: root.side-x;
+        y: root.top;
+        width: Tokens.side;
+    }
+
+    if !Studio.cropping: Segments {
         x: root.side-x;
         y: root.top;
         width: Tokens.side;
@@ -114,21 +122,21 @@ export component StudioScreen inherits StageScreen {
         picked(i) => { Studio.tab = i; }
     }
 
-    if Studio.tab == 0: Looks {
+    if Studio.tab == 0 && !Studio.cropping: Looks {
         x: root.side-x;
         y: root.below-tabs - 6px;
         width: Tokens.side;
         height: root.room - self.y - root.bottom - 4px;
     }
 
-    if Studio.tab == 1: Fonts {
+    if Studio.tab == 1 && !Studio.cropping: Fonts {
         x: root.side-x;
         y: root.below-tabs;
         width: Tokens.side;
         height: root.room - self.y - root.bottom - 2px;
     }
 
-    if Studio.tab == 2: Adjust {
+    if Studio.tab == 2 && !Studio.cropping: Adjust {
         y: root.below-tabs;
         height: root.room - self.y - root.bottom;
     }

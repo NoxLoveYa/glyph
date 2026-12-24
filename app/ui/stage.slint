@@ -1,5 +1,6 @@
 import { FocusMode, KeyScope, Tokens } from "@nuk/nuk.slint";
 import { Compare } from "compare.slint";
+import { CropFrame } from "crop.slint";
 import { Studio } from "state.slint";
 
 // The drawing on its ground. The wheel goes nearer and further; what is larger than the stage is dragged.
@@ -40,6 +41,11 @@ export component Stage inherits Rectangle {
         }
     }
 
+    property <bool> cropping: Studio.cropping;
+    changed cropping => {
+        if (!root.cropping) { scope.focus(); }
+    }
+
     init => { root.tell-size(); }
     changed pixels-wide => { root.tell-size(); }
     changed pixels-high => { root.tell-size(); }
@@ -49,7 +55,7 @@ export component Stage inherits Rectangle {
     background: Studio.ground;
     clip: true;
     accessible-role: image;
-    accessible-label: Studio.name + ", " + Studio.line;
+    accessible-label: Studio.name + (Studio.cropping ? "" : ", " + Studio.line);
 
     drawing := Image {
         x: root.place(root.width, root.drawn-width, Studio.centre-x);
@@ -94,7 +100,14 @@ export component Stage inherits Rectangle {
         }
     }
 
-    if Studio.compare: Compare {
+    if Studio.cropping && Studio.crop-ready: CropFrame {
+        drawn-x: drawing.x;
+        drawn-y: drawing.y;
+        drawn-width: root.drawn-width;
+        drawn-height: root.drawn-height;
+    }
+
+    if Studio.compare && !Studio.cropping: Compare {
         drawn-x: drawing.x;
         drawn-y: drawing.y;
         drawn-width: root.drawn-width;

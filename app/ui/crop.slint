@@ -1,0 +1,241 @@
+import {
+    Button, ButtonKind, Chips, FocusMode, FocusRing, Ground, H2, KeyScope, Label, SettingRow, Soft, Tokens, Words
+} from "@nuk/nuk.slint";
+import { Studio } from "state.slint";
+
+// Moves the edges it is told: -1 left or upper, 1 right or lower, 0 neither.
+component Grip inherits TouchArea {
+    in property <int> at-x;
+    in property <int> at-y;
+    in property <length> whole-width;
+    in property <length> whole-height;
+    callback grabbed();
+
+    // It moves with the frame, so the way counts in the window.
+    property <length> now-x: self.absolute-position.x + self.mouse-x;
+    property <length> now-y: self.absolute-position.y + self.mouse-y;
+    property <length> from-x;
+    property <length> from-y;
+
+    mouse-cursor: self.at-x * self.at-y > 0 ? nwse-resize : self.at-x * self.at-y < 0 ? nesw-resize : self.at-x != 0 ? ew-resize : self.at-y != 0 ? ns-resize : move;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            FocusMode.keyboard = false;
+            root.from-x = root.now-x;
+            root.from-y = root.now-y;
+            Studio.grab-crop();
+            root.grabbed();
+        }
+    }
+    moved => {
+        if (self.pressed) {
+            Studio.drag-crop(root.at-x, root.at-y, (root.now-x - root.from-x) / max(1px, root.whole-width), (root.now-y - root.from-y) / max(1px, root.whole-height));
+        }
+    }
+}
+
+component Line inherits Rectangle {
+    background: #ffffff66;
+}
+
+// Over the original on the stage. Seen on every picture: white on what is kept, the rest is dimmed.
+export component CropFrame inherits Rectangle {
+    // The whole picture on the stage.
+    in property <length> drawn-x;
+    in property <length> drawn-y;
+    in property <length> drawn-width;
+    in property <length> drawn-height;
+
+    property <length> left: round((root.drawn-x + root.drawn-width * Studio.crop-left) / 1phx) * 1phx;
+    property <length> top: round((root.drawn-y + root.drawn-height * Studio.crop-top) / 1phx) * 1phx;
+    property <length> right: round((root.drawn-x + root.drawn-width * Studio.crop-right) / 1phx) * 1phx;
+    property <length> bottom: round((root.drawn-y + root.drawn-height * Studio.crop-bottom) / 1phx) * 1phx;
+    property <length> wide: root.right - root.left;
+    property <length> high: root.bottom - root.top;
+    property <bool> free: Studio.crop-shape == 0;
+    property <brush> dim: #000000a6;
+    // The corners stay apart in a small frame.
+    property <length> arm: min(20px, min(root.wide, root.high) / 3);
+
+    init => { scope.focus(); }
+
+    Rectangle { x: root.drawn-x; y: root.drawn-y; width: root.drawn-width; height: root.top - self.y; background: root.dim; }
+    Rectangle { x: root.drawn-x; y: root.bottom; width: root.drawn-width; height: root.drawn-y + root.drawn-height - self.y; background: root.dim; }
+    Rectangle { x: root.drawn-x; y: root.top; width: root.left - self.x; height: root.high; background: root.dim; }
+    Rectangle { x: root.right; y: root.top; width: root.drawn-x + root.drawn-width - self.x; height: root.high; background: root.dim; }
+
+    frame := Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.wide;
+        height: root.high;
+        border-width: 1px;
+        border-color: white;
+        accessible-role: groupbox;
+        accessible-label: "The part that is kept, " + Studio.crop-size;
+
+        // Thirds.
+        for i in [1, 2]: Line { x: parent.width * i / 3; width: 1px; }
+        for i in [1, 2]: Line { y: parent.height * i / 3; height: 1px; }
+
+        scope := KeyScope { }
+
+        whole := Grip {
+            whole-width: root.drawn-width;
+            whole-height: root.drawn-height;
+            grabbed => { scope.focus(); }
+        }
+    }
+
+    // The sides, which would break a fixed shape.
+    for side in root.free ? [{ x: -1, y: 0 }, { x: 1, y: 0 }, { x: 0, y: -1 }, { x: 0, y: 1 }] : []: Rectangle {
+        property <length> thick: 24px;
+        x: side.x == 0 ? root.left : (side.x < 0 ? root.left : root.right) - self.width / 2;
+        y: side.y == 0 ? root.top : (side.y < 0 ? root.top : root.bottom) - self.height / 2;
+        width: side.x == 0 ? root.wide : self.thick;
+        height: side.y == 0 ? root.high : self.thick;
+
+        Rectangle {
+            width: side.x == 0 ? root.arm : 4px;
+            height: side.y == 0 ? root.arm : 4px;
+            border-radius: 2px;
+            background: white;
+        }
+
+        Grip {
+            at-x: side.x;
+            at-y: side.y;
+            whole-width: root.drawn-width;
+            whole-height: root.drawn-height;
+            grabbed => { scope.focus(); }
+        }
+    }
+
+    for corner in [{ x: -1, y: -1 }, { x: 1, y: -1 }, { x: -1, y: 1 }, { x: 1, y: 1 }]: Rectangle {
+        x: (corner.x < 0 ? root.left : root.right) - self.width / 2;
+        y: (corner.y < 0 ? root.top : root.bottom) - self.height / 2;
+        width: 32px;
+        height: 32px;
+
+        Rectangle {
+            x: corner.x < 0 ? parent.width / 2 - 2px : parent.width / 2 + 2px - self.width;
+            y: parent.height / 2 - 2px;
+            width: root.arm;
+            height: 4px;
+            border-radius: 2px;
+            background: white;
+        }
+
+        Rectangle {
+            x: parent.width / 2 - 2px;
+            y: corner.y < 0 ? parent.height / 2 - 2px : parent.height / 2 + 2px - self.height;
+            width: 4px;
+            height: root.arm;
+            border-radius: 2px;
+            background: white;
+        }
+
+        Grip {
+            at-x: corner.x;
+            at-y: corner.y;
+            whole-width: root.drawn-width;
+            whole-height: root.drawn-height;
+            grabbed => { scope.focus(); }
+        }
+    }
+
+    Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.wide;
+        height: root.high;
+
+        FocusRing { shown: scope.ring; }
+    }
+}
+
+// In the place of the settings meanwhile.
+export component CropPanel inherits VerticalLayout {
+    alignment: start;
+
+    // The word "Reset", not its fill, stands on the edge of the others.
+    HorizontalLayout {
+        height: 40px;
+        padding-right: -10px;
+        cross-axis-alignment: center;
+
+        H2 {
+            horizontal-stretch: 1;
+            text: "Crop";
+        }
+
+        Button {
+            kind: ButtonKind.quiet;
+            small: true;
+            text: "Reset";
+            enabled: Studio.crop-shape != 0 || Studio.crop-left > 0 || Studio.crop-top > 0 || Studio.crop-right < 1 || Studio.crop-bottom < 1;
+            clicked => { Studio.reset-crop(); }
+        }
+    }
+
+    Rectangle { height: 8px; }
+
+    Soft {
+        text: "Drag the frame, or its edges and corners. The arrow keys move it, with Shift they size it.";
+        wrap: word-wrap;
+    }
+
+    Rectangle { height: 18px; }
+
+    Label { text: "Shape"; }
+
+    Rectangle { height: 8px; }
+
+    // The kit has no chips that wrap.
+    Chips {
+        name: "Shape";
+        on: Ground.sheet;
+        choices: [{ text: "Free" }, { text: "Original" }, { text: "Square" }];
+        current: Studio.crop-shape < 3 ? Studio.crop-shape : -1;
+        picked(i) => { Studio.shape-crop(i); }
+    }
+
+    Rectangle { height: 4px; }
+
+    Chips {
+        name: "Shape, by its sides";
+        on: Ground.sheet;
+        choices: [{ text: "16:9" }, { text: "9:16" }, { text: "4:5" }];
+        current: Studio.crop-shape < 3 ? -1 : Studio.crop-shape - 3;
+        picked(i) => { Studio.shape-crop(i + 3); }
+    }
+
+    Rectangle { height: 14px; }
+
+    SettingRow {
+        title: "Size";
+
+        Words { text: Studio.crop-size; }
+    }
+
+    Rectangle { height: 14px; }
+
+    HorizontalLayout {
+        spacing: Tokens.gap;
+
+        Button {
+            horizontal-stretch: 1;
+            text: "Cancel";
+            tip: "Esc";
+            clicked => { Studio.end-crop(false); }
+        }
+
+        Button {
+            horizontal-stretch: 1;
+            kind: ButtonKind.main;
+            text: "Apply";
+            tip: "Enter";
+            clicked => { Studio.end-crop(true); }
+        }
+    }
+}

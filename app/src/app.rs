@@ -23,6 +23,7 @@ use slint::{
 
 use crate::{
     FontRow, Frame as WindowFrame, MainWindow, MenuRow, Studio, Tile,
+    crop::Crop,
     looks::{self, SETS},
     save,
     settings::{History, Settings, Turn},
@@ -31,6 +32,7 @@ use crate::{
 };
 use video::{Found, Moving, card, look_at};
 
+mod crop;
 mod export;
 mod video;
 
@@ -46,6 +48,8 @@ const BUNDLED: usize = 5;
 const MOST_RECENT: usize = 10;
 /// The longest side of the picture on the card of a recent file.
 const RECENT_SIDE: u32 = 400;
+/// The empty edge around a picture that is cropped, as a part of the lower side of the stage: room to grab the frame.
+const CROP_EDGE: u32 = 24;
 const TWICE: Duration = Duration::from_millis(400);
 const SETTINGS: &str = "settings.json";
 const LOOKS: &str = "looks.json";
@@ -83,6 +87,9 @@ struct State {
     /// The last one that could be drawn with.
     good_font: Font,
     turn: Turn,
+    /// While it is chosen: on the picture as it is turned, and where it was when it was grabbed.
+    crop: Crop,
+    crop_held: Crop,
     names: Vec<String>,
     /// The font of each row of the list; a heading has none.
     font_rows: Vec<Option<Font>>,
@@ -137,6 +144,8 @@ impl App {
                 font: left.settings.look.font.clone(),
                 good_font: Look::default().font,
                 turn: Turn::default(),
+                crop: Crop::default(),
+                crop_held: Crop::default(),
                 names: Vec::new(),
                 font_rows: Vec::new(),
                 pressed: None,
@@ -247,7 +256,7 @@ impl App {
             // People know themselves from the mirror.
             Found::Camera(.., frame) => {
                 let size = (frame.width, frame.height);
-                (std::mem::take(frame), size, Turn { quarters: 0, flipped: true })
+                (std::mem::take(frame), size, Turn { flipped: true, ..Turn::default() })
             }
             Found::Picture(frame) => {
                 let size = (frame.width, frame.height);
@@ -263,6 +272,7 @@ impl App {
             studio.set_name(name(&path));
             studio.set_original(false);
             studio.set_compare(false);
+            studio.set_cropping(false);
             studio.set_close_up(false);
             studio.set_centre_x(0.5);
             studio.set_centre_y(0.5);
@@ -331,14 +341,27 @@ impl App {
                 state.stage = stage;
                 let mut look = look(studio, state.font.clone());
                 look.columns = studio.get_columns().round() as u32;
-                View {
-                    choose_columns: state.choose_columns && state.cell.is_none() && !studio.get_columns_chosen(),
-                    look,
-                    stage,
-                    cell: state.cell,
-                    original: studio.get_original() || studio.get_peek(),
-                    compare: studio.get_compare(),
-                    turn: state.turn,
+                if studio.get_cropping() {
+                    let edge = 2 * (stage.0.min(stage.1) / CROP_EDGE);
+                    View {
+                        choose_columns: false,
+                        look,
+                        stage: (stage.0 - edge, stage.1 - edge),
+                        cell: None,
+                        original: true,
+                        compare: false,
+                        turn: state.turn.whole(),
+                    }
+                } else {
+                    View {
+                        choose_columns: state.choose_columns && state.cell.is_none() && !studio.get_columns_chosen(),
+                        look,
+                        stage,
+                        cell: state.cell,
+                        original: studio.get_original() || studio.get_peek(),
+                        compare: studio.get_compare(),
+                        turn: state.turn,
+                    }
                 }
             };
             self.send(Command::View(view));
@@ -789,6 +812,9 @@ impl App {
     /// Nearer or further, with what is at this pixel of the stage staying there.
     pub fn zoom(&self, step: i32, x: f32, y: f32) {
         self.with(|studio| {
+            if studio.get_cropping() {
+                return;
+            }
             {
                 let mut state = self.state();
                 let Some(grid) = state.grid else { return };
@@ -900,7 +926,7 @@ impl App {
     fn show(&self, shown: Shown) {
         #[cfg(debug_assertions)]
         SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Shown { texture, original, grid, scale, fitting_cell, font, stage, id, seconds } = shown;
+        let Shown { texture, original, grid, scale, fitting_cell, font, stage, turn, id, seconds } = shown;
         let Ok(drawing) = Image::try_from(texture) else { return };
         let original = original.and_then(|texture| Image::try_from(texture).ok()).unwrap_or_default();
         self.with(|studio| {
@@ -908,7 +934,10 @@ impl App {
             studio.set_drawing(drawing);
             studio.set_source(original);
             studio.set_scale(scale);
-            if state.grid != Some(grid) {
+            let cropping = studio.get_cropping();
+            studio.set_crop_ready(cropping && turn == state.turn.whole());
+            let changed = state.grid != Some(grid);
+            if changed {
                 studio.set_line(format!("{} by {} characters", grid.columns, grid.rows).into());
             }
             if state.shown == id {
@@ -919,7 +948,7 @@ impl App {
                 studio.set_centre_x(x);
                 studio.set_centre_y(y);
             }
-            if state.stage == stage && state.choose_columns {
+            if (state.stage, state.turn) == (stage, turn) && state.choose_columns && !cropping {
                 state.choose_columns = false;
                 if !studio.get_columns_chosen() {
                     studio.set_columns(grid.columns as f32);
@@ -929,6 +958,10 @@ impl App {
             state.fitting_cell = fitting_cell;
             state.good_font = font;
             state.failed = None;
+            drop(state);
+            if changed && studio.get_asking_export() {
+                self.say_export(studio);
+            }
         });
     }
 
