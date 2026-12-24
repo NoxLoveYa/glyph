@@ -37,6 +37,11 @@ impl Turn {
     pub fn quarter(self, clockwise: bool) -> Self {
         Self { quarters: (self.quarters + if clockwise != self.flipped { 1 } else { 3 }) % 4, ..self }
     }
+
+    /// What a picture of this size becomes.
+    pub fn size(self, (width, height): (u32, u32)) -> (u32, u32) {
+        if self.quarters.is_multiple_of(2) { (width, height) } else { (height, width) }
+    }
 }
 
 #[derive(Default)]
@@ -102,10 +107,10 @@ impl History {
         (!self.past.is_empty(), !self.future.is_empty())
     }
 
-    /// Another picture is there: how the last one was turned is nobody's business any more.
-    pub fn forget_turns(&mut self) {
+    /// Another picture is there: how the last one was turned is nobody's business any more, only how this one is.
+    pub fn forget_turns(&mut self, turn: Turn) {
         for settings in self.past.iter_mut().chain(&mut self.future).chain([&mut self.now]) {
-            settings.turn = Turn::default();
+            settings.turn = turn;
         }
         self.past.dedup();
         self.past.pop_if(|last| *last == self.now);

@@ -2,6 +2,8 @@
 
 use wgpu::util::DeviceExt as _;
 
+mod html;
+
 use crate::{
     Frame,
     font::Atlas,
@@ -13,6 +15,11 @@ use crate::{
 const PER_CELL: (u32, u32) = (4, 6);
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The picture as it comes in.
+const SOURCE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// By how much a new character must fit better than the one a cell has, for `draw_next`: a part of the way from no ink
+/// to the fullest.
+const MARGIN: f32 = 0.02;
 
 pub struct Renderer {
     device: wgpu::Device,
@@ -23,6 +30,7 @@ pub struct Renderer {
     choose: wgpu::RenderPipeline,
     paint: wgpu::RenderPipeline,
     original: wgpu::RenderPipeline,
+    clear: wgpu::RenderPipeline,
     /// The picture, then each half as large as the one before.
     picture: Vec<wgpu::TextureView>,
     characters: Vec<char>,
@@ -31,6 +39,10 @@ pub struct Renderer {
     /// A character and its colour for each cell of the last drawing.
     cells: wgpu::Texture,
     drawing: wgpu::Texture,
+    /// The settings of the last drawing.
+    painted: Settings,
+    /// What the cells are of, as long as the atlas is the same.
+    drawn: Option<(Look, Grid)>,
 }
 
 /// `Settings` of the shader. All of it is `f32`, so nothing has to be aligned but by the order.
@@ -48,6 +60,11 @@ impl Settings {
     /// The source has straight alpha: only the picture itself.
     fn straight(mut self, straight: bool) -> Self {
         self.0[11] = f32::from(u8::from(straight));
+        self
+    }
+
+    fn margin(mut self, margin: f32) -> Self {
+        self.0[26] = margin;
         self
     }
 
@@ -113,6 +130,7 @@ impl Renderer {
                 entry(2, image(wgpu::TextureViewDimension::D2)),
                 entry(3, image(wgpu::TextureViewDimension::D2)),
                 entry(4, image(wgpu::TextureViewDimension::D2Array)),
+                entry(5, image(wgpu::TextureViewDimension::D2)),
             ],
         });
         let pipelines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -152,6 +170,7 @@ impl Renderer {
             choose: pipeline("choose", COLOUR),
             paint: pipeline("paint", COLOUR),
             original: pipeline("original", COLOUR),
+            clear: pipeline("clear", COLOUR),
             layout,
             picture: vec![view(&empty)],
             characters: Vec::new(),
@@ -164,6 +183,8 @@ impl Renderer {
             atlas: view(&empty),
             cells: empty.clone(),
             drawing: empty,
+            painted: Settings::default(),
+            drawn: None,
         };
         renderer.set_atlas(&Atlas {
             cell: (1, 1),
@@ -178,15 +199,20 @@ impl Renderer {
     /// At most as large as the device takes: 8192 a side everywhere.
     pub fn set_picture(&mut self, frame: &Frame) {
         let mut size = (frame.width, frame.height);
-        let whole = texture(&self.device, size, wgpu::TextureFormat::Rgba8UnormSrgb);
-        self.upload(&whole, &frame.rgba, 4);
-        self.picture = vec![view(&whole)];
-        while size.0.min(size.1) > 1 {
-            size = (size.0 / 2, size.1 / 2);
-            let half = texture(&self.device, size, LIGHT);
-            let settings = Settings::default().size(size).straight(self.picture.len() == 1);
-            self.pass(&self.average, settings, &self.picture[self.picture.len() - 1], None, &half);
-            self.picture.push(view(&half));
+        let whole = self.picture[0].texture();
+        // The frames of a video are of one size: they go into the textures of the one before.
+        if (whole.format(), whole.width(), whole.height()) != (SOURCE, size.0, size.1) {
+            self.picture = vec![view(&texture(&self.device, size, SOURCE))];
+            while size.0.min(size.1) > 1 {
+                size = (size.0 / 2, size.1 / 2);
+                self.picture.push(view(&texture(&self.device, size, LIGHT)));
+            }
+        }
+        self.upload(self.picture[0].texture(), &frame.rgba, 4);
+        for (level, pair) in self.picture.windows(2).enumerate() {
+            let half = pair[1].texture();
+            let settings = Settings::default().size((half.width(), half.height())).straight(level == 0);
+            self.pass(&self.average, settings, &[&pair[0]], half);
         }
     }
 
@@ -202,6 +228,7 @@ impl Renderer {
             let s: [f32; 6] = std::array::from_fn(|i| shape[i] / most[i]);
             [s[0], s[1], s[2], s[3], s[4], s[5], *ink, 0.0]
         });
+        self.drawn = None;
         self.queue.write_buffer(&self.glyphs, 0, &bytes(glyphs));
         self.characters.clone_from(&atlas.characters);
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -227,6 +254,14 @@ impl Renderer {
 
     /// The atlas must be of the same cells as `grid`. What is larger than a texture may be is cut off.
     pub fn draw(&mut self, look: &Look, grid: Grid) -> wgpu::Texture {
+        self.drawn = None;
+        self.draw_next(look, grid)
+    }
+
+    /// `draw` for the next frame of a video: a cell keeps its character until another fits clearly better, so that
+    /// noise doesn't make it flicker. The same as `draw` after another grid, atlas or look.
+    pub fn draw_next(&mut self, look: &Look, grid: Grid) -> wgpu::Texture {
+        let steady = self.drawn.take().is_some_and(|(of, on)| of == *look && on == grid);
         let limit = self.device.limits().max_texture_dimension_2d;
         // Not by the cells' pixels: those cut the drawing below, and must not change which characters it has.
         let cells = (grid.columns.min(limit / PER_CELL.0), grid.rows.min(limit / PER_CELL.1));
@@ -235,16 +270,20 @@ impl Renderer {
 
         let samples = texture(&self.device, fine, LIGHT);
         let (level, shrink) = self.level(fine, settings);
-        self.pass(&self.average, shrink, level, None, &samples);
+        self.pass(&self.average, shrink, &[level], &samples);
         let edges = texture(&self.device, if look.style == Style::Edges { fine } else { (1, 1) }, LIGHT);
         if look.style == Style::Edges {
-            self.pass(&self.gradient, settings, &view(&samples), None, &edges);
+            self.pass(&self.gradient, settings, &[&view(&samples)], &edges);
         }
-        self.cells = texture(&self.device, cells, COLOUR);
-        self.pass(&self.choose, settings, &view(&samples), Some(&view(&edges)), &self.cells);
+        // A new texture: the cells before are read while these are written.
+        let before = std::mem::replace(&mut self.cells, texture(&self.device, cells, COLOUR));
+        let choosing = settings.margin(if steady { MARGIN } else { 0.0 });
+        self.pass(&self.choose, choosing, &[&view(&samples), &view(&edges), &view(&before)], &self.cells);
         let size = ((cells.0 * grid.cell_width).min(limit), (cells.1 * grid.cell_height).min(limit));
         self.drawing = texture(&self.device, size, COLOUR);
-        self.pass(&self.paint, settings, &view(&self.cells), None, &self.drawing);
+        self.pass(&self.paint, settings, &[&view(&self.cells)], &self.drawing);
+        self.painted = settings;
+        self.drawn = Some((look.clone(), grid));
         self.drawing.clone()
     }
 
@@ -254,13 +293,27 @@ impl Renderer {
         let size = (size.0.clamp(1, limit), size.1.clamp(1, limit));
         let target = texture(&self.device, size, COLOUR);
         let (level, settings) = self.level(size, Settings::default().ground(look.ground));
-        self.pass(&self.original, settings, level, None, &target);
+        self.pass(&self.original, settings, &[level], &target);
         target
     }
 
     /// The last drawing. Waits for the GPU.
     pub fn read(&self) -> Frame {
         Frame { width: self.drawing.width(), height: self.drawing.height(), rgba: self.download(&self.drawing) }
+    }
+
+    /// The last drawing with only its characters opaque, in straight alpha, for a file to lay over something else. Over
+    /// the ground colour it is the drawing again. As `text`, it needs the atlas of that drawing. Waits for the GPU.
+    pub fn read_transparent(&self) -> Frame {
+        let (width, height) = (self.drawing.width(), self.drawing.height());
+        let target = texture(&self.device, (width, height), COLOUR);
+        self.pass(&self.clear, self.painted, &[&view(&self.cells)], &target);
+        Frame { width, height, rgba: self.download(&target) }
+    }
+
+    /// The last drawing as a web page of its own, with the `look` and `grid` it was drawn with. Waits for the GPU.
+    pub fn html(&self, look: &Look, grid: Grid) -> String {
+        html::page(&self.download(&self.cells), self.cells.width(), &self.characters, look, grid.aspect)
     }
 
     /// The last drawing as lines of characters. Waits for the GPU.
@@ -328,8 +381,8 @@ impl Renderer {
         &self,
         pipeline: &wgpu::RenderPipeline,
         settings: Settings,
-        first: &wgpu::TextureView,
-        second: Option<&wgpu::TextureView>,
+        // What the shader calls `first`, `second` and `before`; a pass gets the first where it has no other.
+        inputs: &[&wgpu::TextureView],
         target: &wgpu::Texture,
     ) {
         let settings = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -340,9 +393,10 @@ impl Renderer {
         let resources = [
             settings.as_entire_binding(),
             self.glyphs.as_entire_binding(),
-            wgpu::BindingResource::TextureView(first),
-            wgpu::BindingResource::TextureView(second.unwrap_or(first)),
+            wgpu::BindingResource::TextureView(inputs[0]),
+            wgpu::BindingResource::TextureView(inputs.get(1).unwrap_or(&inputs[0])),
             wgpu::BindingResource::TextureView(&self.atlas),
+            wgpu::BindingResource::TextureView(inputs.get(2).unwrap_or(&inputs[0])),
         ];
         let entries: Vec<_> =
             (0..).zip(resources).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect();
@@ -404,8 +458,12 @@ impl Renderer {
         buffer.map_async(wgpu::MapMode::Read, .., |_| {});
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU is gone");
         let mapped = buffer.get_mapped_range(..).expect("mapped just now");
-        let rows = mapped.chunks_exact(padded as usize);
-        rows.flat_map(|line| &line[..row as usize]).copied().collect()
+        // Row by row, not byte by byte: a video reads every frame back.
+        let mut pixels = Vec::with_capacity(row as usize * texture.height() as usize);
+        for line in mapped.chunks_exact(padded as usize) {
+            pixels.extend_from_slice(&line[..row as usize]);
+        }
+        pixels
     }
 }
 
@@ -413,6 +471,7 @@ impl Renderer {
 mod tests {
     use std::{
         pin::pin,
+        sync::LazyLock,
         task::{Context, Poll, Waker},
     };
 
@@ -428,26 +487,35 @@ mod tests {
         }
     }
 
-    /// On a device as weak as the one the window gives, with an atlas whose characters are blocks of ink.
-    fn renderer(characters: &str) -> Renderer {
+    /// One device for all tests, as weak as the one the window gives.
+    // Devices made side by side deadlock Windows' loader while the drivers load.
+    static GPU: LazyLock<(wgpu::Device, wgpu::Queue)> = LazyLock::new(|| {
         let adapter = now(wgpu::Instance::default().request_adapter(&Default::default())).expect("a graphics card");
-        let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
+        now(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
-        .expect("a device");
+        .expect("a device")
+    });
+
+    /// With an atlas whose characters are blocks of ink.
+    fn renderer(characters: &str) -> Renderer {
+        let mut renderer = Renderer::new(&GPU.0, &GPU.1);
+        renderer.set_atlas(&blocks(characters));
+        renderer
+    }
+
+    fn blocks(characters: &str) -> Atlas {
         let characters: Vec<char> = characters.chars().collect();
         let most = (characters.len() - 1).max(1) as f32;
         let ink: Vec<f32> = (0..characters.len()).map(|i| i as f32 / most).collect();
-        let mut renderer = Renderer::new(&device, &queue);
-        renderer.set_atlas(&Atlas {
+        Atlas {
             cell: (4, 8),
             shape: ink.iter().map(|&ink| [ink; 6]).collect(),
             pixels: ink.iter().flat_map(|ink| [(ink * 255.0) as u8; 32]).collect(),
             characters,
             ink,
-        });
-        renderer
+        }
     }
 
     fn picture(width: u32, height: u32, grey: impl Fn(u32, u32) -> u8) -> Frame {
@@ -567,6 +635,138 @@ mod tests {
         }
     }
 
+    /// A faint slanted edge under noise that is new in every frame.
+    fn noisy(number: u32, (dark, bright, noise, slant): (u8, u8, u32, f32)) -> Frame {
+        picture(160, 120, |x, y| {
+            let base = if x as f32 + y as f32 * slant < 90.0 { dark } else { bright };
+            let seed = x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663) ^ number.wrapping_mul(83_492_791);
+            (u32::from(base) + (seed.wrapping_mul(2_654_435_761) >> 16) % noise - noise / 2) as u8
+        })
+    }
+
+    /// How many cells change from frame to frame, and how many of those begin or stop being a line.
+    fn changes(renderer: &mut Renderer, frames: &[Frame], look: &Look, steady: bool) -> (usize, usize) {
+        let texts: Vec<String> = frames
+            .iter()
+            .map(|frame| {
+                renderer.set_picture(frame);
+                let grid = grid(40, 20);
+                if steady {
+                    renderer.draw_next(look, grid)
+                } else {
+                    renderer.draw(look, grid)
+                };
+                renderer.text()
+            })
+            .collect();
+        let line = |c| "|/-\\_".contains(c);
+        let cells = |w: &[String]| w[0].chars().zip(w[1].chars()).collect::<Vec<_>>();
+        let pairs: Vec<_> = texts.windows(2).flat_map(cells).collect();
+        (pairs.iter().filter(|(a, b)| a != b).count(), pairs.iter().filter(|&&(a, b)| line(a) != line(b)).count())
+    }
+
+    #[test]
+    fn a_noisy_still_scene_is_steady_with_draw_next() {
+        let mut renderer = renderer(" .:-=+*#%@|/\\_");
+        let frames: Vec<_> = (0..8).map(|n| noisy(n, (100, 130, 12, 0.5))).collect();
+        for style in [Style::Shading, Style::Shape, Style::Edges] {
+            let plain = changes(&mut renderer, &frames, &look(style), false).0;
+            let steady = changes(&mut renderer, &frames, &look(style), true).0;
+            assert!(plain > 500 && steady < plain / 20, "{style:?}: {plain} -> {steady}");
+        }
+        // Noise strong enough to make and unmake lines.
+        let frames: Vec<_> = (0..8).map(|n| noisy(n, (80, 150, 40, 0.3))).collect();
+        let plain = changes(&mut renderer, &frames, &look(Style::Edges), false).1;
+        let steady = changes(&mut renderer, &frames, &look(Style::Edges), true).1;
+        assert!(plain > 10 && steady < plain / 2, "lines: {plain} -> {steady}");
+    }
+
+    #[test]
+    fn a_cut_is_followed_at_once() {
+        for style in [Style::Shading, Style::Shape, Style::Edges] {
+            let (mut renderer, mut fresh) = (renderer(" .:-=+*#%@|/\\_"), renderer(" .:-=+*#%@|/\\_"));
+            // Large enough that the cells come from the smaller copies of the picture, which are reused.
+            let large = |bright: u8| picture(640, 480, |x, y| if x + y / 2 < 360 { bright / 2 } else { bright });
+            renderer.set_picture(&large(0));
+            renderer.draw_next(&look(style), grid(20, 10));
+            renderer.set_picture(&large(240));
+            renderer.draw_next(&look(style), grid(20, 10));
+            fresh.set_picture(&large(240));
+            fresh.draw(&look(style), grid(20, 10));
+            assert!(renderer.read() == fresh.read(), "{style:?}");
+        }
+    }
+
+    #[test]
+    fn another_grid_atlas_or_look_leaves_no_cells_to_keep() {
+        let characters = " .:-=+*#%@|/\\_";
+        let mut renderer = renderer(characters);
+        let (first, second) = (noisy(0, (100, 130, 12, 0.5)), noisy(1, (100, 130, 12, 0.5)));
+        let (look, grid_of_it) = (look(Style::Shading), grid(40, 20));
+        renderer.set_picture(&second);
+        renderer.draw(&look, grid_of_it);
+        let plain = renderer.text();
+        for between in ["nothing", "grid", "atlas", "look"] {
+            renderer.set_picture(&first);
+            renderer.draw(&look, grid_of_it);
+            match between {
+                "grid" => drop(renderer.draw_next(&look, grid(20, 10))),
+                "atlas" => renderer.set_atlas(&blocks(characters)),
+                "look" => drop(renderer.draw_next(&Look { exposure: 1.0, ..look.clone() }, grid_of_it)),
+                _ => {}
+            }
+            renderer.set_picture(&second);
+            renderer.draw_next(&look, grid_of_it);
+            assert_eq!(renderer.text() == plain, between != "nothing", "{between}");
+        }
+    }
+
+    #[test]
+    fn the_transparent_drawing_over_its_ground_is_the_drawing() {
+        let mut renderer = renderer(" ");
+        let colours = |x: u32, y: u32| [(x * 6) as u8, (y * 8) as u8, 255 - (x * 4) as u8, 255];
+        let rgba = (0..40 * 30).flat_map(|i| colours(i % 40, i / 40)).collect();
+        renderer.set_picture(&Frame { width: 40, height: 30, rgba });
+        let fonts = Fonts::load();
+        let grid = Grid::new((40, 30), 20, fonts.aspect(&Look::default().font, 1.0).unwrap(), 240);
+        for (ink, ground) in
+            [(Ink::Picture, [12, 11, 10]), (Ink::Picture, [240, 235, 220]), (Ink::One([250, 180, 20]), [20, 40, 90])]
+        {
+            let look = Look { ink, ground, ..Look::default() };
+            renderer.set_atlas(&fonts.atlas(&look, (grid.cell_width, grid.cell_height)).unwrap());
+            renderer.draw(&look, grid);
+            let (drawn, clear) = (renderer.read(), renderer.read_transparent());
+            assert_eq!((clear.width, clear.height), (drawn.width, drawn.height));
+            let (mut empty, mut soft, mut full) = (0, 0, 0);
+            for (over, under) in clear.rgba.as_chunks::<4>().0.iter().zip(drawn.rgba.as_chunks::<4>().0) {
+                let alpha = f32::from(over[3]) / 255.0;
+                for channel in 0..3 {
+                    let seen = f32::from(over[channel]) * alpha + f32::from(ground[channel]) * (1.0 - alpha);
+                    assert!((seen - f32::from(under[channel])).abs() <= 1.6, "{over:?} over {ground:?}: {under:?}");
+                }
+                match over[3] {
+                    0 => empty += 1,
+                    255 => full += 1,
+                    _ => soft += 1,
+                }
+                if let (Ink::One(colour), 255) = (ink, over[3]) {
+                    assert!((0..3).all(|i| over[i].abs_diff(colour[i]) <= 1), "{over:?}");
+                }
+            }
+            assert!(empty > 0 && soft > 0 && full > 0, "{empty} {soft} {full}");
+        }
+    }
+
+    #[test]
+    fn the_page_has_a_line_for_each_row() {
+        let mut renderer = renderer(" <");
+        renderer.set_picture(&picture(8, 8, |_, _| 255));
+        let look = look(Style::Shading);
+        renderer.draw(&look, grid(4, 3));
+        let page = renderer.html(&look, grid(4, 3));
+        let pre = &page[page.find("<pre>").unwrap()..page.find("</pre>").unwrap()];
+        assert_eq!((pre.lines().count(), pre.matches("&lt;").count()), (3, 12), "{page}");
+    }
     #[test]
     fn any_size_of_picture_draws() {
         let mut renderer = renderer(" /@");

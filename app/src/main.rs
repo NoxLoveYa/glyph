@@ -1,7 +1,10 @@
 // No console window behind the app in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use slint::{CloseRequestResponse, ComponentHandle, GraphicsAPI, RenderingState, wgpu_30::WGPUConfiguration};
 
@@ -9,6 +12,8 @@ use app::App;
 
 mod app;
 mod looks;
+mod play;
+mod save;
 mod settings;
 #[cfg(debug_assertions)]
 mod shots;
@@ -18,7 +23,10 @@ mod worker;
 slint::include_modules!();
 nuk::glue!(MainWindow);
 
-const PICTURES: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif"];
+const FILES: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif", "apng", "mp4", "mov", "mkv", "webm", "avi",
+    "m4v", "wmv", "mpg", "mpeg", "ts", "mts", "flv", "ogv", "3gp",
+];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !nuk::install_backend_with(|s| s.require_wgpu_30(WGPUConfiguration::default())) {
@@ -82,8 +90,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_file_picked(move |i| match i {
         0 => over.unwrap().global::<Studio>().invoke_pick_file(),
         1 => to.paste(),
-        // Two rows and a heading come before them.
-        _ => to.open_recent(i as usize - 3),
+        2 => to.open_camera(),
+        // Three rows and a heading come before them.
+        _ => to.open_recent(i as usize - 4),
     });
     let to = app.clone();
     window.on_save(move || to.save());
@@ -91,15 +100,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.global::<Shell>().on_escape(move || to.set_full(false));
     let to = app.clone();
     window.window().on_close_requested(move || {
+        if !to.may_close() {
+            return CloseRequestResponse::KeepWindowShown;
+        }
         to.save();
         CloseRequestResponse::HideWindow
     });
+    let to = app.clone();
+    kit.on_visible(move |visible| to.hide(!visible));
+    connect_video(&window, &app);
 
     let (to, over) = (app.clone(), window.as_weak());
     studio.on_pick_file(move || {
         let folder = to.folder();
         let dialog = |d: rfd::AsyncFileDialog| {
-            let d = d.add_filter("Pictures", PICTURES).add_filter("All files", &["*"]);
+            let d = d.add_filter("Pictures and videos", FILES).add_filter("All files", &["*"]);
             if let Some(folder) = folder { d.set_directory(folder) } else { d }
         };
         ask(&over, &to, dialog, Asked::Open, App::open);
@@ -110,14 +125,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ask(&over, &to, dialog, Asked::Open, |app, path| app.open_font(path));
     });
     let (to, over) = (app.clone(), window.as_weak());
-    let export = move || {
-        let Some((folder, name)) = to.export_name() else { return };
-        let dialog =
-            |d: rfd::AsyncFileDialog| d.add_filter("PNG picture", &["png"]).set_directory(folder).set_file_name(name);
-        ask(&over, &to, dialog, Asked::Save, |app, path| app.export(path));
+    let picture = move || {
+        let Some((folder, name)) = to.export_name("png") else { return };
+        ask(&over, &to, |d| to_save(d, "png", &folder, &name), Asked::Save, |app, path| app.export(path));
     };
-    studio.on_export_picture(export.clone());
-    window.global::<Shell>().on_save(export);
+    studio.on_export_picture(picture.clone());
+    let over = window.as_weak();
+    window.global::<Shell>().on_save(move || match over.unwrap().global::<Studio>().get_kind() {
+        Kind::Picture => picture(),
+        Kind::Video => over.unwrap().global::<Studio>().invoke_save_video("mp4".into()),
+        Kind::Camera => {}
+    });
 
     let (to, over) = (app.clone(), window.as_weak());
     kit.on_window_event(move |event| {
@@ -147,6 +165,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     window.run()?;
     Ok(())
+}
+
+/// The timeline, the camera, and saving what moves.
+fn connect_video(window: &MainWindow, app: &Arc<App>) {
+    let studio = window.global::<Studio>();
+    studio.on_time(|seconds, whole| play::time(seconds.into(), whole.into()).into());
+    let to = app.clone();
+    studio.on_toggle_playing(move || to.toggle_playing());
+    let to = app.clone();
+    studio.on_seek(move |at, held| to.seek(at, held));
+    let to = app.clone();
+    studio.on_step(move |by, seconds| to.step(by, seconds));
+    let to = app.clone();
+    studio.on_mark(move |end, at, held| to.mark(end, at, held));
+    let to = app.clone();
+    studio.on_mark_here(move |end| to.mark_here(end));
+    let to = app.clone();
+    studio.on_set_looping(move |on| to.set_looping(on));
+    let to = app.clone();
+    studio.on_open_camera(move || to.open_camera());
+    let to = app.clone();
+    studio.on_pick_camera(move |i| to.pick_camera(i as usize));
+    let to = app.clone();
+    studio.on_take_picture(move || to.take_picture());
+    let to = app.clone();
+    studio.on_stop_recording(move || to.stop_recording());
+    let to = app.clone();
+    studio.on_cancel_saving(move || to.cancel_job());
+    let to = app.clone();
+    studio.on_close_anyway(move || to.close_anyway());
+    let movie = |then: fn(&Arc<App>, PathBuf)| {
+        let (to, over) = (app.clone(), window.as_weak());
+        move |end: slint::SharedString| {
+            let Some((folder, name)) = to.movie_name(&end) else { return };
+            ask(&over, &to, |d| to_save(d, &end, &folder, &name), Asked::Save, then);
+        }
+    };
+    studio.on_save_video(movie(|app, path| app.save_video(path)));
+    studio.on_record(movie(|app, path| app.record(path)));
+}
+
+fn to_save(dialog: rfd::AsyncFileDialog, end: &str, folder: &Path, name: &str) -> rfd::AsyncFileDialog {
+    let kind = match end {
+        "mp4" => "MP4 video",
+        "gif" => "GIF",
+        _ => "PNG picture",
+    };
+    dialog.add_filter(kind, &[end]).set_directory(folder).set_file_name(name)
 }
 
 enum Asked {

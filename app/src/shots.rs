@@ -4,9 +4,17 @@
 //! `size <width> <height>`, `max`, `dark` or `light`, `zoom <steps> <x> <y>`, `key <letter>`, `export <file>`,
 //! `click <x> <y>`, `double <x> <y>`, `hover <x> <y>`, `press <key>` such as `F1` or `Down`, `hold <key>`, `let-go <key>`,
 //! `full`, which only the window knows, not the screen `say` to print what is set, `save`, `drag <x> <y> <x> <y>`, `wheel <x> <y> <pixels>`, `type <text>`, `wait <milliseconds>`, `shot <file>`.
-//! The app closes after the last.
+//! For what moves: `camera`, `seek <second>`, `mark <from> <until>`, `movie <file>`, `record <file>`, `stop`, `saved` to
+//! wait for the end of either, `count` to print the drawings shown since the last count, `minimise <0 or 1>`, `close`, `land <second>` to
+//! print how long a seek takes. The cameras are
+//! the video files that `GLYPH_CAMERA` names, with a `;` between them. The app closes after the last.
 
-use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use engine::{Frame, media::write_png};
 use slint::{
@@ -36,6 +44,8 @@ fn key(name: &str) -> SharedString {
         "Down" => Key::DownArrow.into(),
         "Left" => Key::LeftArrow.into(),
         "Right" => Key::RightArrow.into(),
+        "Home" => Key::Home.into(),
+        "End" => Key::End.into(),
         "Tab" => Key::Tab.into(),
         "Esc" => Key::Escape.into(),
         "Enter" => Key::Return.into(),
@@ -54,7 +64,36 @@ fn next(window: slint::Weak<MainWindow>, kit: nuk::Kit, app: Arc<App>, mut steps
             slint::quit_event_loop().expect("the event loop runs");
             return;
         };
+        if step == "saved" && open.global::<Studio>().get_saving() {
+            steps.push_front(step);
+            steps.push_front("wait 50".into());
+            return next(window, kit, app, steps);
+        }
+        if let Some(to) = step.strip_prefix("land ") {
+            let to = to.parse().expect("a number");
+            app.seek(to, false);
+            return landed(window, kit, app, steps, to, Instant::now());
+        }
         run(&open, &kit, &app, &step);
+        next(window, kit, app, steps);
+    });
+}
+
+/// Goes on once the frame of this second is shown.
+fn landed(
+    window: slint::Weak<MainWindow>,
+    kit: nuk::Kit,
+    app: Arc<App>,
+    steps: VecDeque<String>,
+    to: f32,
+    since: Instant,
+) {
+    slint::Timer::single_shot(Duration::from_millis(1), move || {
+        let Some(open) = window.upgrade() else { return };
+        if (open.global::<Studio>().get_at() - to).abs() > 0.02 {
+            return landed(window, kit, app, steps, to, since);
+        }
+        eprintln!("landed on {to} after {} ms", since.elapsed().as_millis());
         next(window, kit, app, steps);
     });
 }
@@ -145,6 +184,27 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
             }
         }
         "export" => app.export(rest.into()),
+        "camera" => app.open_camera(),
+        "seek" => app.seek(number(0), false),
+        "mark" => {
+            app.mark(false, number(0), false);
+            app.mark(true, number(1), false);
+        }
+        "movie" => app.save_video(rest.into()),
+        "record" => app.record(rest.into()),
+        "stop" => app.stop_recording(),
+        "saved" => {}
+        "minimise" => window.window().set_minimized(number(0) > 0.0),
+        "close" => window.window().dispatch_event(WindowEvent::CloseRequested),
+        "count" => {
+            let shown = crate::app::SHOWN.swap(0, std::sync::atomic::Ordering::Relaxed);
+            eprintln!(
+                "{shown} shown, at {} of {}, playing {}",
+                studio.get_at(),
+                studio.get_length(),
+                studio.get_playing()
+            );
+        }
         "set" => {
             let colour = || {
                 let v = u32::from_str_radix(words[1], 16).expect("a colour");
@@ -166,6 +226,10 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 "one-colour" => studio.set_one_colour(number(1) > 0.0),
                 "dragging" => studio.set_dragging(number(1) > 0.0),
                 "original" => studio.set_original(number(1) > 0.0),
+                "tab" => studio.set_tab(number(1) as i32),
+                "choosing" => studio.set_choosing(number(1) > 0.0),
+                "keys-open" => studio.set_keys_open(number(1) > 0.0),
+                "closing" => studio.set_closing(number(1) > 0.0),
                 "close-up" => studio.set_close_up(number(1) > 0.0),
                 "ink" => studio.set_ink(colour()),
                 "ground" => studio.set_ground(colour()),

@@ -22,6 +22,8 @@ struct Settings {
     under: f32,
     // The height of a cell by its width; `cell` is in whole pixels, only for `paint`.
     aspect: f32,
+    // By how much a new character must fit better than the one a cell has; 0 where a cell has none to keep.
+    margin: f32,
 }
 
 @group(0) @binding(0) var<uniform> look: Settings;
@@ -30,6 +32,8 @@ struct Settings {
 @group(0) @binding(2) var first: texture_2d<f32>;
 @group(0) @binding(3) var second: texture_2d<f32>;
 @group(0) @binding(4) var atlas: texture_2d_array<f32>;
+// The cells of the drawing before, for `choose`.
+@group(0) @binding(5) var before: texture_2d<f32>;
 
 const PER_CELL = vec2i(4, 6);
 const SHAPE = 1.0;
@@ -115,11 +119,19 @@ fn tone(y: f32) -> f32 {
     return vec4f(slope / narrow.y, narrow.x / narrow.y - wide.x / wide.y, 1.0);
 }
 
-// The line that fits the edge through the cell, or -1.
-fn line(cell: vec2i) -> i32 {
+// The line that fits the edge through the cell, or -1. `had` is the character it may keep, or -1.
+fn line(cell: vec2i, had: i32) -> i32 {
     let step = vec2f(1.0, look.aspect) / vec2f(PER_CELL);
     var votes = vec4f(0.0);
     var height = 0.0;
+    // A line that is there stays on less than it takes to appear, so that noise can't make it blink.
+    var held = -1;
+    if (had >= 0) {
+        if (had == i32(look.lines.x)) { held = 0; }
+        if (had == i32(look.lines.y)) { held = 1; }
+        if (had == i32(look.lines.z) || had == i32(look.under)) { held = 2; }
+        if (had == i32(look.lines.w)) { held = 3; }
+    }
     for (var y = 0; y < PER_CELL.y; y++) {
         for (var x = 0; x < PER_CELL.x; x++) {
             let at = cell * PER_CELL + vec2i(x, y);
@@ -130,10 +142,10 @@ fn line(cell: vec2i) -> i32 {
             let across = here.xy / strength;
             let next = vec2i(round(across * min(step.x, step.y) / step * 1.2));
             let last = vec2i(textureDimensions(second)) - 1;
-            let before = textureLoad(second, clamp(at - next, vec2i(0), last), 0);
-            let after = textureLoad(second, clamp(at + next, vec2i(0), last), 0);
-            let sides = abs(before.z - after.z);
-            if (length(before.xy) > strength || length(after.xy) >= strength || sides < 0.03) { continue; }
+            let back = textureLoad(second, clamp(at - next, vec2i(0), last), 0);
+            let ahead = textureLoad(second, clamp(at + next, vec2i(0), last), 0);
+            let sides = abs(back.z - ahead.z);
+            if (length(back.xy) > strength || length(ahead.xy) >= strength || sides < 0.03) { continue; }
             // 0 is level, 90 upright; the picture's y goes down.
             let angle = degrees(atan2(across.x, across.y));
             let up = (angle + 360.0) % 180.0;
@@ -153,11 +165,23 @@ fn line(cell: vec2i) -> i32 {
         }
     }
     let most = max(max(votes.x, votes.y), max(votes.z, votes.w));
-    if (most < 3.0) { return -1; }
-    if (votes.x == most) { return i32(look.lines.x); }
-    if (votes.y == most) { return i32(look.lines.y); }
-    if (votes.w == most) { return i32(look.lines.w); }
-    return select(i32(look.lines.z), i32(look.under), look.under >= 0.0 && height / most > 3.6);
+    var way = -1;
+    if (held >= 0 && votes[max(held, 0)] >= max(2.0, most - 1.0)) {
+        way = held;
+    } else if (most >= 3.0) {
+        way = 2;
+        if (votes.w == most) { way = 3; }
+        if (votes.y == most) { way = 1; }
+        if (votes.x == most) { way = 0; }
+    }
+    if (way < 0) { return -1; }
+    if (way == 0) { return i32(look.lines.x); }
+    if (way == 1) { return i32(look.lines.y); }
+    if (way == 3) { return i32(look.lines.w); }
+    // How low in the cell the level line is, with some way to go before `-` and `_` change places.
+    var low = 3.6;
+    if (held == 2) { low = select(4.0, 3.2, had == i32(look.under)); }
+    return select(i32(look.lines.z), i32(look.under), look.under >= 0.0 && height / votes.z > low);
 }
 
 @fragment fn choose(@builtin(position) p: vec4f) -> @location(0) vec4f {
@@ -174,8 +198,10 @@ fn line(cell: vec2i) -> i32 {
         }
     }
     let wanted = tone(light(sum));
+    var had = -1;
+    if (look.margin > 0.0) { had = i32(round(textureLoad(before, cell, 0).a * 255.0)); }
     var found = -1;
-    if (look.style == EDGES) { found = line(cell); }
+    if (look.style == EDGES) { found = line(cell, had); }
     if (found < 0) {
         var goal: array<f32, 6>;
         for (var i = 0; i < 6; i++) {
@@ -197,6 +223,7 @@ fn line(cell: vec2i) -> i32 {
         let lower = vec2f(goal[4], goal[5]);
         let middle = (dot(upper, vec4f(1.0)) + dot(lower, vec2f(1.0))) / 6.0;
         var nearest = 1e9;
+        var kept = 1e9;
         found = 0;
         for (var i = 0; i < i32(look.count); i++) {
             let a = glyphs[i][0];
@@ -209,11 +236,18 @@ fn line(cell: vec2i) -> i32 {
                 let ink = b.z - mix(wanted, middle, shaped);
                 far = 6.0 * ink * ink + shaped * (dot(above, above) + dot(below, below));
             }
+            if (i == had) { kept = far; }
             if (far < nearest) {
                 nearest = far;
                 found = i;
             }
         }
+        // Compared as distances in ink, which `far` of Shape is six squares of.
+        if (look.style == SHAPE) {
+            kept = sqrt(kept / 6.0);
+            nearest = sqrt(nearest / 6.0);
+        }
+        if (had >= 0 && kept <= nearest + look.margin) { found = had; }
     }
     var ink = look.one;
     if (look.has_one == 0.0) {
@@ -232,4 +266,25 @@ fn line(cell: vec2i) -> i32 {
     let cover = textureLoad(atlas, at % size, i32(round(cell.a * 255.0)), 0).r;
     let ink = select(pow((cell.rgb + 0.055) / 1.055, vec3f(2.4)), cell.rgb / 12.92, cell.rgb <= vec3f(0.04045));
     return vec4f(encode(mix(look.ground, ink, cover)), 1.0);
+}
+
+// `paint` without the ground, with straight alpha. Programs mix in sRGB, not in light, so the alpha is not the coverage
+// but what gives the same pixel over the ground there. The colour is the ink's, moved at soft edges where the three
+// channels would want different alphas.
+@fragment fn clear(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let at = vec2i(p.xy);
+    let size = vec2i(look.cell);
+    let cell = textureLoad(first, at / size, 0);
+    let cover = textureLoad(atlas, at % size, i32(round(cell.a * 255.0)), 0).r;
+    let ink = select(pow((cell.rgb + 0.055) / 1.055, vec3f(2.4)), cell.rgb / 12.92, cell.rgb <= vec3f(0.04045));
+    let under = encode(look.ground);
+    let step = cell.rgb - under;
+    let seen = encode(mix(look.ground, ink, cover)) - under;
+    let part = select(seen / step, vec3f(0.0), abs(step) < vec3f(0.002));
+    var alpha = max(max(part.x, part.y), part.z);
+    // Ink of the ground's own colour: nothing to tell by.
+    if (alpha <= 0.0) { alpha = cover; }
+    alpha = ceil(clamp(alpha, 0.0, 1.0) * 255.0 - 0.01) / 255.0;
+    if (alpha <= 0.0) { return vec4f(cell.rgb, 0.0); }
+    return vec4f(clamp(under + seen / alpha, vec3f(0.0), vec3f(1.0)), alpha);
 }

@@ -23,6 +23,10 @@ pub struct Left {
     /// Where the last picture was opened.
     pub folder: Option<PathBuf>,
     pub window: Option<Place>,
+    /// Videos stop at their end instead of starting again.
+    pub play_once: bool,
+    /// The name of the camera used last.
+    pub camera: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

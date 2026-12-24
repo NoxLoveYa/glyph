@@ -1,5 +1,5 @@
-import { Dialog, Field, Ground, KeyCap, Label, Tokens, Words } from "@nuk/nuk.slint";
-import { Studio } from "state.slint";
+import { Button, Dialog, Field, Ground, KeyCap, Label, Tokens, Words } from "@nuk/nuk.slint";
+import { Kind, Studio } from "state.slint";
 
 export component NameDialog inherits Dialog {
     open: Studio.naming;
@@ -28,9 +28,67 @@ export component NameDialog inherits Dialog {
     }
 }
 
+export component CameraDialog inherits Dialog {
+    open: Studio.choosing;
+    title: "Which camera?";
+    text: "Glyph takes the same one next time.";
+    main: "";
+    cancelled => { Studio.choosing = false; }
+
+    VerticalLayout {
+        padding-top: 16px;
+        spacing: Tokens.gap;
+
+        for camera[i] in Studio.cameras: Button {
+            text: camera.text;
+            on: Ground.pop;
+            clicked => {
+                Studio.choosing = false;
+                Studio.pick-camera(i);
+            }
+        }
+    }
+}
+
+export component CloseDialog inherits Dialog {
+    open: Studio.closing;
+    title: Studio.closing-recording ? "Save the recording and close?" : "Stop saving and close?";
+    text: Studio.closing-recording ? "Glyph saves what is recorded so far, then closes." : "The video is not saved yet. Glyph keeps nothing of it.";
+    main: Studio.closing-recording ? "Save and close" : "Stop and close";
+    cancel: Studio.closing-recording ? "Go on" : "Keep saving";
+    accepted => {
+        Studio.closing = false;
+        Studio.close-anyway();
+    }
+    cancelled => { Studio.closing = false; }
+}
+
 struct KeyRow {
     keys: [string],
     does: string,
+}
+
+component Keys inherits HorizontalLayout {
+    in property <KeyRow> what;
+
+    height: Tokens.low ? 29px : 32px;
+    spacing: 14px;
+    cross-axis-alignment: center;
+
+    Words {
+        horizontal-stretch: 1;
+        text: root.what.does;
+    }
+
+    HorizontalLayout {
+        spacing: 4px;
+        horizontal-stretch: 0;
+
+        for key in root.what.keys: KeyCap {
+            text: key;
+            on: Ground.pop;
+        }
+    }
 }
 
 export component KeySheet inherits Dialog {
@@ -42,41 +100,30 @@ export component KeySheet inherits Dialog {
     accepted => { Studio.keys-open = false; }
     cancelled => { Studio.keys-open = false; }
 
+    property <bool> video: Studio.kind == Kind.video && Studio.open;
+    property <[KeyRow]> playing: [
+        { keys: ["Space"], does: "Play or pause" },
+        { keys: ["\u{2190}", "\u{2192}"], does: "One frame; with Shift a second" },
+        { keys: ["Home", "End"], does: "To the beginning or the end" },
+        { keys: ["I", "O"], does: "Start or end the part here" },
+        { keys: ["B"], does: "Show the original while held" },
+    ];
+    property <[KeyRow]> looking: [{ keys: ["Space"], does: "Show the original while held" }];
+
     VerticalLayout {
         padding-top: 14px;
 
+        for row in root.video ? root.playing : root.looking: Keys { what: row; }
+
         for row in [
-            { keys: ["Ctrl", "O"], does: "Open a picture" },
+            { keys: ["Ctrl", "O"], does: "Open a picture or a video" },
             { keys: ["Ctrl", "V"], does: "Paste a picture or a copied file" },
-            { keys: ["Ctrl", "S"], does: "Export as a PNG picture" },
-            { keys: ["Ctrl", "C"], does: "Copy as text" },
-            { keys: ["Ctrl", "Shift", "C"], does: "Copy as a picture" },
-            { keys: ["Ctrl", "Z"], does: "Undo" },
-            { keys: ["Ctrl", "Y"], does: "Redo" },
-            { keys: ["Space"], does: "Show the original while held" },
+            { keys: ["Ctrl", "S"], does: root.video ? "Save as an MP4 video" : "Export as a PNG picture" },
+            { keys: ["Ctrl", "C"], does: "Copy as text; with Shift as a picture" },
+            { keys: ["Ctrl", "Z"], does: "Undo; Ctrl+Y redoes" },
             { keys: ["F11"], does: "Full screen; Esc leaves it" },
             { keys: ["Wheel"], does: "Closer or further, where the pointer is" },
             { keys: ["Double click"], does: "Set a slider back" },
-            { keys: ["F1"], does: "This list" },
-        ]: HorizontalLayout {
-            height: 32px;
-            spacing: 14px;
-            cross-axis-alignment: center;
-
-            Words {
-                horizontal-stretch: 1;
-                text: row.does;
-            }
-
-            HorizontalLayout {
-                spacing: 4px;
-                horizontal-stretch: 0;
-
-                for key in row.keys: KeyCap {
-                    text: key;
-                    on: Ground.pop;
-                }
-            }
-        }
+        ]: Keys { what: row; }
     }
 }

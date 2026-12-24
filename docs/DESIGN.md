@@ -11,15 +11,18 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `engine/src/grid.rs` | `Grid`: columns, rows, whole pixels per cell, the cell's exact aspect |
 | `engine/src/media.rs`, `engine/src/media/` | FFmpeg: pictures, videos and webcams to `Frame`s, `Frame`s to PNG, MP4 and GIF |
 | `engine/src/font.rs` | The fonts there are, and `Atlas`: the characters of a `Look`'s font at one cell size |
-| `engine/src/render.rs`, `engine/src/shaders/` | `Renderer`: a `Frame`, an `Atlas` and a `Look` to a texture |
+| `engine/src/render.rs`, `engine/src/render/`, `engine/src/shaders/` | `Renderer`: a `Frame`, an `Atlas` and a `Look` to a texture, a PNG's pixels, text or HTML |
 | `app/` | The window. Only it knows Slint and the kit |
 | `app/src/worker.rs` | The one thread that has the fonts and the `Renderer`: views, the cards of the looks, export, copy |
 | `app/src/app.rs` | From the controls to a `View` for the worker, and back; zoom, looks, fonts, recent files, full screen, messages |
+| `app/src/app/video.rs` | The same for what moves: the timeline, the camera, saving and recording, closing meanwhile |
+| `app/src/play.rs` | `Player`: the thread that reads a video by a clock, or a camera, and keeps the newest frame in a `Slot` |
+| `app/src/save.rs` | A `Job`: a video saved or a camera recorded, with threads and a renderer of its own |
 | `app/src/settings.rs` | `Settings` (a `Look` and how the picture is turned) and `History`: undo and redo |
 | `app/src/store.rs` | `settings.json` and `looks.json` in `%APPDATA%\Glyph` |
 | `app/src/looks.rs` | The looks that come with Glyph, and "Surprise me" |
 | `app/src/shots.rs` | Debug builds: photographs the window from inside, by the script named in `GLYPH_SHOTS` |
-| `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `state.slint` what both sides share |
+| `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `player.slint` the row under it for what moves, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `state.slint` what both sides share |
 
 ## Contract
 
@@ -39,7 +42,8 @@ impl Video { pub fn open(clip: &Clip, from_seconds: f64, most: u32) -> Result<Se
              pub fn camera(camera: &Camera, most: u32) -> Result<Self, Error>;
              pub fn read(&mut self, frame: &mut Frame) -> Result<Option<f64>, Error>;   // seconds; reuses the memory
              pub fn canceller(&self) -> Canceller; }
-impl Canceller { pub fn cancel(&self); }                // Clone + Send; a waiting `read` gives None
+impl Canceller { pub fn cancel(&self);                  // Clone + Send; a waiting `read` gives None
+                 pub fn cancelled(&self) -> bool; }
 pub struct Camera { pub name: String, /* private: id */ }
 pub fn cameras() -> Result<Vec<Camera>, Error>;          // none is an empty list
 
@@ -47,7 +51,9 @@ pub struct Movie;                                       // nothing at `path` unt
 impl Movie { pub fn create(path: &Path, size: (u32, u32), rate: (u32, u32),
                            sound: Option<(&Path, f64)>) -> Result<Self, Error>;         // `.gif`: GIF, else MP4
              pub fn write(&mut self, frame: &Frame) -> Result<(), Error>;
-             pub fn finish(self) -> Result<(), Error>; }
+             pub fn finish(self) -> Result<Saved, Error>;
+             pub fn canceller(&self) -> Canceller; }
+pub enum Saved { Whole, Silent, Cancelled }             // Silent: saved, the sound asked for couldn't be added
 
 // grid: rows come from the exact aspect, not from the rounded cell
 pub struct Grid { pub columns: u32, pub rows: u32, pub cell_width: u32, pub cell_height: u32, pub aspect: f32 }
@@ -69,15 +75,25 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
                 pub fn set_picture(&mut self, frame: &Frame);
                 pub fn set_atlas(&mut self, atlas: &Atlas);
                 pub fn draw(&mut self, look: &Look, grid: Grid) -> wgpu::Texture;       // Rgba8Unorm, sRGB values
+                pub fn draw_next(&mut self, look: &Look, grid: Grid) -> wgpu::Texture;  // the next frame of a video
                 pub fn original(&self, look: &Look, size: (u32, u32)) -> wgpu::Texture;  // the picture, on the ground colour
                 pub fn read(&self) -> Frame;            // the last drawing
-                pub fn text(&self) -> String; }         // the last drawing as lines of characters
+                pub fn read_transparent(&self) -> Frame;                 // only the characters opaque, straight alpha
+                pub fn text(&self) -> String;                            // the last drawing as lines of characters
+                pub fn html(&self, look: &Look, grid: Grid) -> String; } // as a page of its own, look and grid as drawn
 ```
 
 ## Rules
 
 - Preview and export are the same `draw` with another `Grid`. An export never waits for the window: Slint draws nothing
   while other windows cover it, and it drops redraws asked for during a draw.
+- Video is drawn with `draw_next`: a cell keeps its character until another is nearer by 0.02 of the ink range (measured:
+  at least 99 % fewer changes on a noisy still scene, ink off by at most 0.005 more in a moving one), and a line of Edges
+  stays on two votes where it takes three to appear. Colour always follows the frame. `draw`, another grid, atlas or look
+  starts afresh.
+- Programs mix alpha in sRGB and the drawing mixes light, which differs visibly: the alpha of `read_transparent` is not
+  the coverage but what gives the drawing's pixel over the ground, so soft edges over another ground keep a tint of this
+  one (most with coloured ink on a light ground).
 - `text()` is the same whatever the cell's size in pixels: an atlas's characters, ink and shape are measured in a cell
   32 pixels wide, the shader takes directions from `Grid::aspect`, and only `paint` uses the whole pixels. The texture limit
   in pixels cuts the drawing, not the characters. Tiny cells are stretched a little by the rounding.
@@ -89,7 +105,20 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - A look is everything but the picture. How the picture is turned belongs to the picture: it can be undone, but no look
   has it.
 - An undo step ends where a control is let go. Every change of a setting ends in `App::settled`.
-- The cards of the looks are drawn by the worker only while no view waits.
+- The cards of the looks are drawn by the worker one at a time, after a drawing or while nothing waits. Of a video they show
+  the frame it was opened or paused at.
+- A clock says which frame of a video is due. One that comes too late is skipped; from the reading to the window there is
+  room for one frame at each step (`Slot`, `Showing`) and a newer one takes its place, so nothing queues. The worker draws
+  after each frame: frames that come quicker than it draws must not keep it from drawing.
+- While the timeline is held, a seek on its way may land, so that there is always something to see; one that is let go ends
+  it. The end of the marked part is the first second no longer in it.
+- A video is read at 4 pixels for each column, at least 1280 on its longest side (`play::most`), and saved from the same
+  size: the same pixels give the same characters. Its grid comes from its own size.
+- All renderers share the one device Slint gives; several made side by side can hang while the drivers load. That goes for
+  tests too.
+- A camera is only switched on by a click, and off when anything else opens. A recording is never lost: whatever ends it,
+  it is saved. It keeps the size it started with, whatever happens to the look.
+- `GLYPH_CAMERA` gives debug builds video files for cameras, with a `;` between them. Tests never open a real one.
 - What the user made is never lost: files are written beside and renamed; one that can't be parsed is renamed to `.bak` (then
   `.1.bak`) and said; one that can't be opened is not written. A new field needs a default (`#[serde(default)]`).
   `looks.json` is read again before each change, as another window may have written it.
@@ -101,6 +130,8 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - `Video::open` starts with the frame on show at `from_seconds`, or with the first one where the pictures start later. The
   time of the first frame read is what `Movie::create` wants for the sound.
 - `probe`, `cameras`, `open`, `read`, `write` and `finish` wait for FFmpeg; `finish` of a long GIF takes a while.
+- A cancelled `Movie` is no error: `write` drops the frame (ask `cancelled` whether to go on), `finish` says
+  `Saved::Cancelled` and the file at the path stays as it was.
 - A camera's frames come when they come, timed from the start; a `Movie` has a constant rate.
 
 ## Steps

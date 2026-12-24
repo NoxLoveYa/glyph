@@ -1,7 +1,10 @@
-import { Card, Empty, H3, PageScreen, Tokens } from "@nuk/nuk.slint";
+import {
+    Button, ButtonKind, Card, Empty, H3, Icon, Icons, PageScreen, Tokens, Words
+} from "@nuk/nuk.slint";
+import { Glyphs } from "parts.slint";
 import { Studio } from "state.slint";
 
-// Before the first picture.
+// Before anything is open.
 export component StartScreen inherits PageScreen {
     property <int> called: -1;
     property <int> count: Studio.recents.length;
@@ -14,7 +17,7 @@ export component StartScreen inherits PageScreen {
     Rectangle {
         Rectangle {
             width: 100%;
-            height: empty.preferred-height + root.recent-height + (root.count == 0 ? 0px : 40px);
+            height: ways.y + ways.height + root.recent-height + (root.count == 0 ? 0px : 40px);
             // In the middle of the window, not of what is under the bar.
             y: max(0px, (parent.height - self.height - Tokens.bar) / 2);
 
@@ -24,16 +27,36 @@ export component StartScreen inherits PageScreen {
                 height: self.preferred-height;
                 padding-top: 0px;
                 padding-bottom: 0px;
-                title: Studio.opening != "" ? "Opening " + Studio.opening : "Open a picture";
-                text: "It is drawn with characters. You can also drop a file here, or paste a picture.";
-                main: "Open";
-                other: "Paste";
-                main-clicked => { Studio.pick-file(); }
-                other-clicked => { Studio.paste(); }
+                title: Studio.opening != "" ? "Opening " + Studio.opening : "Open a picture or a video";
+                text: "It is drawn with characters. You can also drop a file here, or paste one.";
+            }
+
+            ways := HorizontalLayout {
+                y: empty.height + 20px;
+                height: 40px;
+                spacing: Tokens.gap;
+                alignment: center;
+
+                Button {
+                    icon: Glyphs.camera;
+                    text: "Open the camera";
+                    clicked => { Studio.open-camera(); }
+                }
+
+                Button {
+                    text: "Paste";
+                    clicked => { Studio.paste(); }
+                }
+
+                Button {
+                    text: "Open";
+                    kind: ButtonKind.main;
+                    clicked => { Studio.pick-file(); }
+                }
             }
 
             if root.count > 0: Rectangle {
-                y: empty.height + 40px;
+                y: ways.y + ways.height + 40px;
                 width: root.grid-width;
                 height: root.recent-height;
 
@@ -56,7 +79,40 @@ export component StartScreen inherits PageScreen {
                     tab-stop: i == 0;
                     picture: tile.picture;
                     text: tile.name;
+                    made-text: tile.length == "" ? "" : "Video, " + tile.length;
                     clicked => { Studio.open-recent(i); }
+
+                    if tile.length != "": Rectangle {
+                        x: 6px;
+                        y: Tokens.card-height - self.height - 6px;
+                        width: badge.preferred-width;
+                        height: 22px;
+                        border-radius: 6px;
+                        // On any picture, in the light too.
+                        background: #0c0b0acc;
+
+                        badge := HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 7px;
+                            spacing: 3px;
+
+                            Icon {
+                                cross-axis-self-alignment: center;
+                                size: 13px;
+                                weight: 2.4;
+                                glyph: Icons.play;
+                                tint: #f6f3ee;
+                            }
+
+                            Words {
+                                text: tile.length;
+                                color: #f6f3ee;
+                                font-size: Tokens.text-tiny;
+                                font-weight: Tokens.weight-title;
+                                accessible-role: none;
+                            }
+                        }
+                    }
                 }
             }
         }

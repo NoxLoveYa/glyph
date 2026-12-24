@@ -6,13 +6,24 @@ use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::sync::OnceLock;
 
 use super::probe::sound_codec;
-use super::process::{Process, ffmpeg, input, open, spawn_error};
+use super::process::{Canceller, Process, ffmpeg, input, open};
 use super::temporary::Temporary;
 use super::{MOST_PIXELS, UNSAVED_VIDEO};
 use crate::{Error, Frame};
 
 /// GIF counts time in hundredths of a second, and players slow down anything quicker than two of them.
 const MOST_GIF_RATE: u32 = 50;
+
+/// What became of a finished movie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saved {
+    /// With everything asked for.
+    Whole,
+    /// Saved, but without the sound asked for, which couldn't be added.
+    Silent,
+    /// Not saved, because it was cancelled: nothing to tell a person.
+    Cancelled,
+}
 
 /// A video being written. Nothing is at its path until `finish`; dropping it before leaves nothing behind.
 pub struct Movie {
@@ -68,24 +79,42 @@ impl Movie {
         Ok(Self { process, pipe, palette, size, rate, frames: 0, sound, path: path.to_owned(), made, gif })
     }
 
-    /// The next frame, of the size given to `create`.
+    /// For ending the movie from another thread: `finish` then saves nothing and says `Saved::Cancelled`.
+    pub fn canceller(&self) -> Canceller {
+        self.process.canceller()
+    }
+
+    /// The next frame, of the size given to `create`. After a cancel it goes nowhere: ask the canceller whether to go on.
     pub fn write(&mut self, frame: &Frame) -> Result<(), Error> {
         let bytes = u64::from(self.size.0) * u64::from(self.size.1) * 4;
         if (frame.width, frame.height) != self.size || frame.rgba.len() as u64 != bytes {
             return Err(unsaved(format!("a frame of {}x{}, not {:?}", frame.width, frame.height, self.size)));
         }
+        let canceller = self.process.canceller();
+        if canceller.cancelled() {
+            return Ok(());
+        }
         let pipe = self.pipe.as_mut().ok_or_else(|| unsaved("writing had already failed"))?;
         if let Err(e) = pipe.write_all(&frame.rgba) {
             self.pipe = None;
             let said = self.process.wait().err().unwrap_or_default();
-            return Err(unsaved(format!("{e}: {said}")));
+            return if canceller.cancelled() { Ok(()) } else { Err(unsaved(format!("{e}: {said}"))) };
         }
         self.frames += 1;
         Ok(())
     }
 
     /// Makes the file whole and puts it at its path.
-    pub fn finish(mut self) -> Result<(), Error> {
+    pub fn finish(self) -> Result<Saved, Error> {
+        let canceller = self.process.canceller();
+        match self.complete(&canceller) {
+            // Whatever failed, it was ended on purpose.
+            Err(_) if canceller.cancelled() => Ok(Saved::Cancelled),
+            done => done,
+        }
+    }
+
+    fn complete(mut self, canceller: &Canceller) -> Result<Saved, Error> {
         let pipe = self.pipe.take().filter(|_| self.frames > 0);
         drop(pipe.ok_or_else(|| unsaved("no frames, or writing had failed"))?);
         let mut palette = Vec::new();
@@ -93,12 +122,18 @@ impl Movie {
             out.read_to_end(&mut palette).map_err(unsaved)?;
         }
         self.process.wait().map_err(unsaved)?;
-        let other = if self.gif { Some(self.draw_gif(&palette)?) } else { self.add_sound()? };
-        other.unwrap_or(self.made).replace(&self.path).map_err(unsaved)
+        let other = if self.gif { Some(self.draw_gif(&palette, canceller)?) } else { self.add_sound(canceller)? };
+        if canceller.cancelled() {
+            return Ok(Saved::Cancelled);
+        }
+        // A GIF has no sound to miss.
+        let silent = !self.gif && self.sound.is_some() && other.is_none();
+        other.unwrap_or(self.made).replace(&self.path).map_err(unsaved)?;
+        Ok(if silent { Saved::Silent } else { Saved::Whole })
     }
 
     /// The GIF, from the kept frames and the palette of them all.
-    fn draw_gif(&self, palette: &[u8]) -> Result<Temporary, Error> {
+    fn draw_gif(&self, palette: &[u8], canceller: &Canceller) -> Result<Temporary, Error> {
         let gif = Temporary::beside(&self.path).map_err(unsaved)?;
         let mut command = ffmpeg();
         command.args(["-protocol_whitelist", "file", "-f", "matroska", "-i"]).arg(self.made.url());
@@ -106,20 +141,18 @@ impl Movie {
         // A faint, regular dither: noise would blur thin characters and make the file large.
         let graph = "paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle";
         command.args(["-lavfi", graph, "-loop", "0", "-f", "gif", "-y"]).arg(gif.url());
-        command.stdin(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(spawn_error)?;
-        let fed = child.stdin.take().expect("stdin is piped").write_all(palette);
-        let output = child.wait_with_output().map_err(unsaved)?;
-        if !output.status.success() || fed.is_err() {
+        command.stdin(Stdio::piped());
+        let (output, fed) = canceller.run(&mut command, palette)?.ok_or_else(|| unsaved("cancelled"))?;
+        if !output.status.success() || !fed {
             return Err(unsaved(format!("{}: {}", output.status, String::from_utf8_lossy(&output.stderr))));
         }
         Ok(gif)
     }
 
     /// The MP4 again with the sound in it. `None` where there is no sound to be had: the movie is then silent.
-    fn add_sound(&self) -> Result<Option<Temporary>, Error> {
+    fn add_sound(&self, canceller: &Canceller) -> Result<Option<Temporary>, Error> {
         let Some((source, from)) = &self.sound else { return Ok(None) };
-        let Some(codec) = sound_codec(source) else { return Ok(None) };
+        let Some(codec) = sound_codec(source, canceller) else { return Ok(None) };
         let seconds = self.frames as f64 * f64::from(self.rate.1) / f64::from(self.rate.0);
         // AAC and MP3 play everywhere and are copied; so would others be, but not every player knows them.
         let copy: &[&str] = &["-c:a", "copy"];
@@ -134,7 +167,7 @@ impl Movie {
             input(&mut command, file);
             command.args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]).args(way);
             command.args(["-movflags", "+faststart", "-f", "mp4", "-y"]).arg(with.url());
-            let output = command.output().map_err(spawn_error)?;
+            let Some((output, _)) = canceller.run(&mut command, &[])? else { break };
             if output.status.success() {
                 return Ok(Some(with));
             }
@@ -232,7 +265,7 @@ mod tests {
             for number in 0..30 {
                 movie.write(&flat(number, size)).unwrap();
             }
-            movie.finish().unwrap();
+            assert_eq!(movie.finish().unwrap(), Saved::Whole);
             assert_eq!(check_colours(&path, (66, 50)), 30);
             let seconds = sound_seconds(&path);
             assert!((seconds - 1.2).abs() < 0.1, "{seconds} of {}", source.display());
@@ -245,7 +278,7 @@ mod tests {
             let path = folder.0.join("silent.mp4");
             let mut movie = Movie::create(&path, (64, 48), (25, 1), Some((&source, 0.0))).unwrap();
             movie.write(&flat(0, (64, 48))).unwrap();
-            movie.finish().unwrap();
+            assert_eq!(movie.finish().unwrap(), Saved::Silent);
             assert_eq!(read_picture(&path, 100).unwrap().width, 64);
             assert_eq!(sound_seconds(&path), 0.0);
         }
@@ -289,5 +322,34 @@ mod tests {
         assert!(Movie::create(&folder.0.join("old.mp4"), (64, 48), (25, 1), None).unwrap().finish().is_err());
         assert_eq!(folder.names(), ["old.gif", "old.mp4"]);
         assert_eq!(std::fs::read(folder.0.join("old.mp4")).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_cancelled_finish_leaves_the_folder_as_it_was() {
+        let folder = Folder::new("cancelled");
+        let sound = folder.make("sound.m4a", &["-f", "lavfi", "-i", "sine=d=1", "-c:a", "aac"]);
+        for name in ["old.mp4", "old.gif"] {
+            std::fs::write(folder.0.join(name), b"old").unwrap();
+        }
+        let before = folder.names();
+        // Cancelled before `finish`, then as each later FFmpeg starts: for an MP4 the look at the sound and the adding
+        // of it, for a GIF the drawing of it.
+        for (name, later) in [("old.mp4", 2), ("old.gif", 1)] {
+            for stage in 0..=later {
+                let path = folder.0.join(name);
+                let mut movie = Movie::create(&path, (64, 48), (25, 1), Some((&sound, 0.0))).unwrap();
+                movie.write(&flat(0, (64, 48))).unwrap();
+                let canceller = movie.canceller();
+                if stage == 0 {
+                    std::thread::spawn(move || canceller.cancel()).join().unwrap();
+                    movie.write(&flat(1, (64, 48))).unwrap();
+                } else {
+                    canceller.stop_at(stage);
+                }
+                assert_eq!(movie.finish().unwrap(), Saved::Cancelled, "{name} at {stage}");
+                assert_eq!(folder.names(), before, "{name} at {stage}");
+                assert_eq!(std::fs::read(&path).unwrap(), b"old", "{name} at {stage}");
+            }
+        }
     }
 }
