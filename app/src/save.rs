@@ -418,7 +418,7 @@ mod tests {
             send.send((seconds, Arc::new(frame))).unwrap();
         }
         drop(send);
-        let gone = Look { font: Font::File(folder.join("gone.ttf")), ..look };
+        let gone = Look { font: Font::File(folder.join("gone.ttf")), ..look.clone() };
         assert_eq!(record(&tools, &frames, &job, (look, turn), &|_| job.follow(&gone)).unwrap(), Saved::Whole);
         let recorded = clip(&job.path);
         assert!((recorded.duration.unwrap() - 31.0 / 30.0).abs() < 0.05, "{:?}", recorded.duration);
