@@ -60,7 +60,8 @@ struct Info {
 pub fn probe(path: &Path) -> Result<Media, Error> {
     let file = open(path)?;
     let mut command = ffmpeg();
-    command.args(["-loglevel", "info", "-nostats"]);
+    // One thread: starting more takes longer than the two frames.
+    command.args(["-loglevel", "info", "-nostats", "-threads", "1"]);
     input(&mut command, file);
     // Two frames tell a picture from a video, and their size is the size after turning.
     command.args(["-map", "0:V:0", "-frames:v", "2", "-fps_mode", "passthrough", "-f", "framecrc", "pipe:1"]);

@@ -6,9 +6,9 @@ use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::sync::OnceLock;
 
 use super::probe::sound_codec;
-use super::process::{Process, ffmpeg, in_the_background, input, open, spawn_error};
+use super::process::{Process, ffmpeg, input, open, spawn_error};
 use super::temporary::Temporary;
-use super::{MOST_PIXELS, UNSAVED_VIDEO, probe};
+use super::{MOST_PIXELS, UNSAVED_VIDEO};
 use crate::{Error, Frame};
 
 /// GIF counts time in hundredths of a second, and players slow down anything quicker than two of them.
@@ -48,7 +48,6 @@ impl Movie {
         let made = Temporary::beside(path).map_err(unsaved)?;
 
         let mut command = ffmpeg();
-        in_the_background(&mut command);
         command.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-video_size", &format!("{}x{}", size.0, size.1)]);
         command.args(["-framerate", &format!("{}/{}", rate.0, rate.1), "-i", "pipe:0"]);
         if gif {
@@ -102,7 +101,6 @@ impl Movie {
     fn draw_gif(&self, palette: &[u8]) -> Result<Temporary, Error> {
         let gif = Temporary::beside(&self.path).map_err(unsaved)?;
         let mut command = ffmpeg();
-        in_the_background(&mut command);
         command.args(["-protocol_whitelist", "file", "-f", "matroska", "-i"]).arg(self.made.url());
         command.args(["-protocol_whitelist", "pipe", "-f", "png_pipe", "-i", "pipe:0"]);
         // A faint, regular dither: noise would blur thin characters and make the file large.
@@ -131,7 +129,6 @@ impl Movie {
             let with = Temporary::beside(&self.path).map_err(unsaved)?;
             let Ok(file) = open(source) else { break };
             let mut command = ffmpeg();
-            in_the_background(&mut command);
             command.args(["-protocol_whitelist", "file", "-f", "mp4", "-i"]).arg(self.made.url());
             command.args(["-ss", &format!("{from:.6}"), "-t", &format!("{seconds:.6}")]);
             input(&mut command, file);
@@ -184,7 +181,7 @@ fn encoder() -> &'static [&'static str] {
 mod tests {
     use super::*;
     use crate::media::testing::Folder;
-    use crate::media::{Media, Video, read_picture};
+    use crate::media::{Media, Video, probe, read_picture};
 
     const COLOURS: [[u8; 4]; 4] = [[255, 0, 0, 255], [0, 200, 60, 255], [40, 80, 250, 255], [230, 230, 20, 255]];
 
@@ -266,6 +263,15 @@ mod tests {
         assert!(std::fs::read(&path).unwrap().starts_with(b"GIF89a"));
         assert_eq!(check_colours(&path, (31, 17)), 8);
         assert_eq!(folder.names(), ["out.GIF"]);
+
+        // Too quick for a GIF: half a second stays half a second, in fewer frames.
+        let mut movie = Movie::create(&path, (31, 17), (60, 1), None).unwrap();
+        for number in 0..30 {
+            movie.write(&flat(number, (31, 17))).unwrap();
+        }
+        movie.finish().unwrap();
+        let Media::Video(clip) = probe(&path).unwrap() else { panic!("a video") };
+        assert!(clip.rate == (50, 1) && (clip.duration.unwrap() - 0.5).abs() < 0.03, "{clip:?}");
     }
 
     #[test]

@@ -39,10 +39,10 @@ fn parse_cameras(log: &str) -> Vec<Camera> {
             if let Some((name, _)) = named.filter(|_| in_video) {
                 cameras.push(Camera { name: name.to_owned(), id: name.to_owned() });
             }
-        } else if let Some(rest) = said.trim_start().strip_prefix("Alternative name \"") {
-            if let (true, Some(camera), Some(id)) = (in_video, cameras.last_mut(), rest.strip_suffix('"')) {
-                camera.id = id.to_owned();
-            }
+        } else if let Some(rest) = said.trim_start().strip_prefix("Alternative name \"")
+            && let (true, Some(camera), Some(id)) = (in_video, cameras.last_mut(), rest.strip_suffix('"'))
+        {
+            camera.id = id.to_owned();
         }
     }
     // A colon ends the name in `video=...:audio=...`, and DirectShow has no way to write one.
@@ -104,11 +104,10 @@ impl Newest {
         }
         let end = slot.end.clone().unwrap_or(Ok(()));
         drop(slot);
-        if let Err(detail) = end {
-            canceller.cancel();
-            return Err(Error::new(NO_CAMERA, detail));
-        }
-        process.wait().map(|()| None).map_err(|detail| Error::new(NO_CAMERA, detail))
+        let ended = end.and_then(|()| process.wait());
+        // The end is told once.
+        canceller.cancel();
+        ended.map(|()| None).map_err(|detail| Error::new(NO_CAMERA, detail))
     }
 }
 

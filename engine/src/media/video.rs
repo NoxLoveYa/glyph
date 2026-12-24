@@ -179,7 +179,17 @@ mod tests {
             assert_eq!(frames(&clip, 9.0), expected(49), "{name}: past the end");
         }
         let gif = clip(&folder.make("a.gif", &["-i", folder.0.join("a.mp4").to_str().unwrap()]));
-        assert_eq!(frames(&gif, 1.0).iter().map(|f| f.0).collect::<Vec<_>>(), expected(25).iter().map(|f| f.0).collect::<Vec<_>>());
+        assert_eq!(
+            frames(&gif, 1.0).iter().map(|f| f.0).collect::<Vec<_>>(),
+            expected(25).iter().map(|f| f.0).collect::<Vec<_>>()
+        );
+
+        // Pictures that start after the sound does: there is nothing before them.
+        let source = folder.0.join("a.mp4");
+        let delayed = ["-itsoffset", "0.4", "-i", source.to_str().unwrap(), "-f", "lavfi", "-i", "sine=d=2"];
+        let late = clip(&folder.make("late.mp4", &[&delayed[..], &["-c:v", "copy", "-c:a", "aac"]].concat()));
+        assert_eq!(frames(&late, 0.0)[..2], [(0.4, 0), (0.44, 1)]);
+        assert_eq!(frames(&late, 1.0)[0], (1.0, 15));
 
         // One frame held from the start to 1 s, as screen recordings do.
         let held = numbered(&folder, "held.mp4", &["-vf", "select='eq(n,0)+gte(n,25)'", "-fps_mode", "vfr"]);

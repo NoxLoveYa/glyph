@@ -13,7 +13,6 @@ use super::{MOST_PIXELS, NO_FFMPEG, NOT_STARTED, UNOPENABLE};
 use crate::Error;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const LOG_KEPT: usize = 8192;
 
 /// `ffmpeg.exe` next to the app, else the one on PATH.
@@ -22,11 +21,6 @@ pub(super) fn ffmpeg() -> Command {
     let mut command = Command::new(beside.filter(|p| p.is_file()).unwrap_or_else(|| "ffmpeg.exe".into()));
     command.creation_flags(CREATE_NO_WINDOW).args(["-hide_banner", "-loglevel", "error"]);
     command
-}
-
-/// For long work that mustn't slow the window down.
-pub(super) fn in_the_background(command: &mut Command) {
-    command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
 }
 
 pub(super) fn open(path: &Path) -> Result<File, Error> {
