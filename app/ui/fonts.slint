@@ -54,9 +54,9 @@ export component Fonts inherits VerticalLayout {
         vertical-stretch: 1;
 
         FocusScope {
-            // The fill of a row reaches a little out, so its name stands on the edge of the others.
-            x: -6px;
-            width: parent.width + 6px + 16px;
+            // The bar stands beside the rows, so that these are as wide as what is above them.
+            x: 0px;
+            width: parent.width + (list.count * list.row-height > list.visible-height ? 14px : 0px);
             focus-on-click: false;
             focus-on-tab-navigation: false;
             key-pressed(event) => {

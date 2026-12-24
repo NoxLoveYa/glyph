@@ -1,5 +1,5 @@
 import {
-    Button, Icons, Segments, Shell, StageScreen, ToggleChips, Tokens
+    Button, FocusMode, Icons, Segments, Shell, StageScreen, ToggleChips, Tokens
 } from "@nuk/nuk.slint";
 import { Adjust } from "adjust.slint";
 import { Fonts } from "fonts.slint";
@@ -21,6 +21,8 @@ export component StudioScreen inherits StageScreen {
 
     side: true;
     entered => {
+        // The key that left the full screen is no reason to ring the drawing.
+        FocusMode.keyboard = false;
         stage.focus();
         // There is no dock for a message to stand on.
         Shell.docked = false;
