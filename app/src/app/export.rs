@@ -125,6 +125,18 @@ impl App {
     }
 
     pub fn export(&self, path: PathBuf, Chosen { format, size, transparent }: Chosen) {
+        // Windows keeps a typed ending it knows, whatever the dialog was opened for.
+        if !ends_in(&path, format) {
+            let chosen = match format {
+                Format::Png => "PNG",
+                Format::Html => "a web page (.html)",
+                Format::Text => "a text file (.txt)",
+                Format::Mp4 => "MP4",
+                Format::Gif => "GIF",
+            };
+            let text = format!("{}, but you chose {chosen}. Nothing was saved.", ending(&path));
+            return kit(|kit| kit.error(&text));
+        }
         self.with(|studio| {
             if matches!(format, Format::Mp4 | Format::Gif) {
                 return self.save_video(path, size);
@@ -134,5 +146,18 @@ impl App {
             ORDERED.set(Some((format, size, transparent)));
             self.send(Command::Export(Export { path, format, size, transparent }));
         });
+    }
+}
+
+/// Whether the name ends as a file of this format does, read as the engine reads it.
+pub(super) fn ends_in(path: &Path, format: Format) -> bool {
+    path.extension().is_some_and(|end| end.eq_ignore_ascii_case(format.end()))
+}
+
+/// How a message about a name with the wrong ending starts.
+pub(super) fn ending(path: &Path) -> String {
+    match path.extension() {
+        Some(end) => format!("The name ends in .{}", end.to_string_lossy()),
+        None => "The name has no ending".into(),
     }
 }

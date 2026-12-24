@@ -231,10 +231,15 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   since it last wrote (`store::Listed`), so nothing removed comes back; of all else the last window wins.
 - A file another window holds at the start is not one that can't be opened. Such settings are read at the first save that
   gets them: the window takes and shows all it still has as a default, and writes only then (`Left::late`). Undo then starts anew.
-  The window takes the stored place only if it is still where it opened, and is never moved while it closes, is minimised or
-  fills the screen; then it gets the place once it does neither. Looks that were read at the start are not read again.
+  The window takes the stored place only if it is still where it opened, and is never moved while it closes (also while a
+  confirmed close waits for what is being saved), is minimised or fills the screen; once none of these, it gets the place at
+  the next save. With no stored place, a window that is maximised keeps as its normal one that where it opened. Looks that
+  were read at the start are not read again.
 - The user can take any time over a dialog, and the settings and the cards can change meanwhile: what was confirmed is taken
   before the dialog for a file opens (`export::Chosen`), and a look is remembered by its id, not by its card.
+- The engine writes a GIF or an MP4 by the name's ending, and the save dialog keeps a typed ending that Windows knows. So a
+  name that does not end as the chosen format does saves nothing, and Glyph says so; a recording takes `.mp4` or `.gif`.
+  Glyph adds no ending itself: Windows has not asked about a file of that name.
 - Tests and photographs set `GLYPH_FOLDER`; they never touch the real folder.
 - The settings hold the theme and what Glyph is, nothing else. The theme is set before the first frame. Slint's
   Royalty-free licence 2.0 asks for its mark (`AboutSlint`, there) or for its badge on a public page (in the README);

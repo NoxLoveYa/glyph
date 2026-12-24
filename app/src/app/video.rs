@@ -7,7 +7,7 @@ use engine::media::{Clip, Saved, cameras, probe, probe_with};
 use super::*;
 use crate::{
     Kind,
-    export::Size,
+    export::{Format, Size},
     play::{self, Lens, Live, Player, Reel, Slot, Told},
     save::{Job, Order, Progress},
 };
@@ -27,7 +27,7 @@ pub struct Moving {
     lenses: Vec<Lens>,
     job: Option<Arc<Job>>,
     /// The window closes when the job is done, and the still that is being written.
-    closing: bool,
+    pub(super) closing: bool,
 }
 
 /// What an opened file or a camera turned out to be, with its first frame.
@@ -369,6 +369,12 @@ impl App {
     }
 
     pub fn record(&self, path: PathBuf) {
+        // The ending says which of the two it becomes.
+        if !export::ends_in(&path, Format::Mp4) && !export::ends_in(&path, Format::Gif) {
+            let ending = export::ending(&path);
+            let text = format!("{ending}, but a recording needs .mp4 or .gif. Nothing was recorded.");
+            return kit(|kit| kit.error(&text));
+        }
         // The camera may have gone while the dialog was open.
         if self.state().moving.lens.is_none() {
             return;

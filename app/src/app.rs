@@ -966,7 +966,9 @@ impl App {
         // A full screen and a minimised window have no place to remember, and are not to be moved.
         let placed = !window.is_minimized() && !full;
         if placed {
-            let now = place_of(window, state.left.window);
+            // With none stored, a maximised one keeps the place it opened at.
+            let before = state.left.window.or(state.opened_at.filter(|opened| !opened.maximised));
+            let now = place_of(window, before);
             // While it is where it opened, the stored place holds: not read yet, or the window has not got it.
             if (unread || state.unplaced) && state.opened_at.is_none_or(|opened| opened == now) {
                 if unread {
@@ -1001,7 +1003,9 @@ impl App {
                 (state.left, state.unread) = (written.clone(), false);
             }
         }
-        let move_to = if placed && !closing && std::mem::take(&mut state.unplaced) { state.left.window } else { None };
+        // Nor is it moved while a close that was confirmed waits for what is being saved.
+        let stays = closing || state.moving.closing;
+        let move_to = if placed && !stays && std::mem::take(&mut state.unplaced) { state.left.window } else { None };
         // The next change tries again, but one message is enough.
         let said = std::mem::replace(&mut state.unsaved, saved.is_err());
         drop(state);
@@ -1600,6 +1604,20 @@ mod tests {
         studio.set_exporting(false);
         assert!(own().is_empty(), "cards that were read at the start stay");
 
+        // A name that does not end as the chosen format does saves nothing, and the message says why.
+        let said = || window.global::<crate::Shell>().get_toast_text();
+        let video = crate::export::Chosen { format: crate::export::Format::Mp4, ..chosen };
+        app.export("a.gif".into(), video);
+        assert_eq!(said(), "The name ends in .gif, but you chose MP4. Nothing was saved.");
+        app.export("a".into(), chosen);
+        assert_eq!(said(), "The name has no ending, but you chose PNG. Nothing was saved.");
+        assert_eq!(export::ORDERED.take(), None);
+        app.export("a.PNG".into(), chosen);
+        assert_eq!(export::ORDERED.take(), Some(confirmed));
+        studio.set_exporting(false);
+        app.record("a.txt".into());
+        assert_eq!(said(), "The name ends in .txt, but a recording needs .mp4 or .gif. Nothing was recorded.");
+
         // As at a start that could not read them, with the window where it opens.
         let start_again = || {
             std::fs::write(folder.join(SETTINGS), stored).unwrap();
@@ -1631,6 +1649,22 @@ mod tests {
         studio.set_full(false);
         app.save(false);
         assert_eq!((at(), kept().window), ((40, 60), Some(place)));
+        // Nor while a close waits for what is being saved. Called off, it gets the place at the next save.
+        start_again();
+        app.state().moving.closing = true;
+        app.save(false);
+        assert_eq!((at(), kept().window), ((5, 5), Some(place)), "closing");
+        app.state().moving.closing = false;
+        app.save(false);
+        assert_eq!((at(), kept().window), ((40, 60), Some(place)));
+        // Maximised before the settings are there: what is kept beside that is where it opened.
+        start_again();
+        let opened = app.state().opened_at.unwrap();
+        window.window().set_maximized(true);
+        window.window().set_position(PhysicalPosition::new(-8, -8));
+        app.save(false);
+        assert_eq!(kept().window, Some(Place { maximised: true, ..opened }), "maximised");
+        window.window().set_maximized(false);
 
         // The dialog renames the look it opened for, wherever its card is by then, and none if that one is gone.
         app.ask_name(1);
