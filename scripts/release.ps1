@@ -80,7 +80,7 @@ try {
         if (-not (Test-Path "$Ffmpeg\$file")) { throw "$Ffmpeg has no $file" }
     }
     $ffmpegHash = Get-Sha256 "$Ffmpeg\ffmpeg.exe"
-    if (-not (Select-String "$Ffmpeg\BUILD-INFO.txt" -SimpleMatch "ffmpeg.exe sha256: $ffmpegHash")) {
+    if (-not (Select-String -Path "$Ffmpeg\BUILD-INFO.txt" -SimpleMatch -Pattern "ffmpeg.exe sha256: $ffmpegHash")) {
         throw 'ffmpeg.exe is not the one BUILD-INFO.txt tells of'
     }
     $work = "$target\release-work"
