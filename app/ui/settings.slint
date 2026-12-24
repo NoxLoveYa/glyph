@@ -49,7 +49,7 @@ component About inherits HorizontalLayout {
         }
     }
 
-    // Slint's licence asks for this mark.
+    // Slint's Royalty-free licence 2.0 asks for this mark or for its badge on a public page. Glyph has both.
     Rectangle {
         width: 82px;
 
@@ -130,9 +130,11 @@ export component SettingsDialog inherits Dialog {
         SettingRow {
             title: "Video support";
             wrap: true;
-            text: Studio.ffmpeg == Ffmpeg.beside ? "Works, with the FFmpeg that comes with Glyph."
-                : Studio.ffmpeg == Ffmpeg.installed ? "Works, with the FFmpeg installed on this PC."
-                : Studio.ffmpeg == Ffmpeg.none ? "FFmpeg is missing. Put ffmpeg.exe next to glyph.exe, then open the settings again."
+            // That it starts is all that is known, not that it has what Glyph needs.
+            property <string> version: Studio.ffmpeg-version == "" ? "." : ", version " + Studio.ffmpeg-version + ".";
+            text: Studio.ffmpeg == Ffmpeg.beside ? "Found: the FFmpeg that comes with Glyph" + self.version
+                : Studio.ffmpeg == Ffmpeg.installed ? "Found: the FFmpeg installed on this PC" + self.version
+                : Studio.ffmpeg == Ffmpeg.none ? "FFmpeg is missing or doesn't run. Put ffmpeg.exe next to glyph.exe, then open the settings again."
                 : "Looking for FFmpeg";
 
             if Studio.ffmpeg != Ffmpeg.asking: Icon {

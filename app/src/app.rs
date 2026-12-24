@@ -135,6 +135,8 @@ struct State {
     fitting_cell: u32,
     /// The last error of a drawing, said only once.
     failed: Option<&'static str>,
+    /// FFmpeg has not answered yet.
+    asking_ffmpeg: bool,
 }
 
 impl App {
@@ -192,6 +194,7 @@ impl App {
                 grid: None,
                 fitting_cell: 1,
                 failed: None,
+                asking_ffmpeg: false,
                 left,
             }),
         });
@@ -802,14 +805,25 @@ impl App {
     }
 
     pub fn ask_ffmpeg(self: &Arc<Self>) {
+        // One question at a time, so that no older answer comes after a newer one.
+        if std::mem::replace(&mut self.state().asking_ffmpeg, true) {
+            return;
+        }
+        self.with(|studio| studio.set_ffmpeg(Ffmpeg::Asking));
         let app = self.clone();
         std::thread::spawn(move || {
-            let found = match program() {
-                Some(Program::Beside) => Ffmpeg::Beside,
-                Some(Program::Installed) => Ffmpeg::Installed,
-                None => Ffmpeg::None,
+            let (found, version) = match program() {
+                Some((Program::Beside, version)) => (Ffmpeg::Beside, version),
+                Some((Program::Installed, version)) => (Ffmpeg::Installed, version),
+                None => (Ffmpeg::None, None),
             };
-            let _ = slint::invoke_from_event_loop(move || app.with(|studio| studio.set_ffmpeg(found)));
+            let _ = slint::invoke_from_event_loop(move || {
+                app.state().asking_ffmpeg = false;
+                app.with(|studio| {
+                    studio.set_ffmpeg_version(version.unwrap_or_default().into());
+                    studio.set_ffmpeg(found);
+                });
+            });
         });
     }
 

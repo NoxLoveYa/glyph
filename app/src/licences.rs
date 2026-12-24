@@ -9,13 +9,17 @@ const LINE: f32 = 36.0;
 /// Licences come broken at 50 to 80 characters. A line that has no room for the next word goes on in the next one.
 const FULL: usize = 48;
 
-/// The Markdown without its marks, each paragraph broken anew for the narrow page.
 pub fn lines() -> Vec<NoticeLine> {
+    page(NOTICES)
+}
+
+/// The Markdown without its marks, each paragraph broken anew for the narrow page.
+fn page(notices: &str) -> Vec<NoticeLine> {
     let mut lines = Vec::new();
     // The paragraph so far, and how long the last line of it was.
     let (mut paragraph, mut last) = (String::new(), 0);
     let mut fenced = false;
-    for line in NOTICES.lines() {
+    for line in notices.lines() {
         let fence = line.starts_with("```");
         fenced ^= fence;
         let heading = line.trim_start_matches('#').strip_prefix(' ').filter(|_| !fenced && line.starts_with('#'));
@@ -104,5 +108,32 @@ fn width(c: char) -> f32 {
         'M' | 'W' | 'm' | 'w' | '@' | '%' => 0.9,
         'A'..='Z' => 0.7,
         _ => 0.59,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_whole_file_fits_the_page_however_its_lines_end() {
+        let unix = NOTICES.replace("\r\n", "\n");
+        let lines = page(&unix);
+        assert!(lines == page(&unix.replace('\n', "\r\n")), "CRLF changes the page");
+        // Only the marks of Markdown and the room between words may differ.
+        let kept =
+            |text: &str| text.chars().filter(|c| !c.is_whitespace() && !"#`*[]".contains(*c)).collect::<String>();
+        let there: String = unix.lines().filter(|line| !line.starts_with("```")).map(kept).collect();
+        let shown: String = lines.iter().map(|line| kept(&line.text)).collect();
+        assert!(there == shown, "text is lost or added");
+        for line in &lines {
+            assert!(line.text.chars().map(width).sum::<f32>() <= LINE, "too wide: {}", line.text);
+        }
+        // Every other part lies outside the fences, where a `#` marks a heading.
+        let names = unix.split("```").step_by(2).flat_map(str::lines).filter(|line| line.starts_with('#'));
+        let names: Vec<&str> = names.map(|line| line.trim_start_matches('#').trim_start()).collect();
+        let headings: Vec<&str> = lines.iter().filter(|line| line.heading).map(|line| line.text.as_str()).collect();
+        assert!(!names.is_empty());
+        assert_eq!(headings, names);
     }
 }

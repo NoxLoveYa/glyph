@@ -196,6 +196,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 studio.set_dragging(false);
                 to.open(path.clone());
             }
+            // Another window has the keys, and with them the release of a held one.
+            nuk::WindowEvent::Focused(false) => studio.invoke_end_peek(),
             nuk::WindowEvent::Moved(_) => to.save_soon(),
             nuk::WindowEvent::Resized(_) => {
                 resizing();

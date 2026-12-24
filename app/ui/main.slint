@@ -28,6 +28,10 @@ export component MainWindow inherits AppWindow {
         focus-on-click: false;
         focus-on-tab-navigation: false;
 
+        // A dialog or a menu takes the keys, and with them the release of a held one. Each is counted here.
+        property <int> popups: FocusMode.opened;
+        changed popups => { Studio.end-peek(); }
+
         property <bool> video: Studio.open && Studio.kind == Kind.video;
         function play-key(event: KeyEvent) -> EventResult {
             if (!self.video || event.modifiers.control || event.modifiers.alt) { return reject; }
@@ -118,8 +122,7 @@ export component MainWindow inherits AppWindow {
         }
         key-released(event) => {
             if ((event.text == " " || event.text == "b") && Studio.peek) {
-                Studio.peek = false;
-                Studio.edited();
+                Studio.end-peek();
                 return accept;
             }
             return reject;

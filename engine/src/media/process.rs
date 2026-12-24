@@ -10,12 +10,15 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use super::{MOST_PIXELS, NO_FFMPEG, NOT_STARTED, UNOPENABLE};
 use crate::Error;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const LOG_KEPT: usize = 8192;
+/// How long `program` waits for FFmpeg to answer.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// `ffmpeg.exe` next to the app, else the one on PATH.
 pub(super) fn ffmpeg() -> Command {
@@ -34,13 +37,34 @@ pub enum Program {
     Installed,
 }
 
-/// Which FFmpeg there is, if one runs. Starts it, so not on the window's thread.
-pub fn program() -> Option<Program> {
+/// Which FFmpeg there is, if one runs, and the version it gives itself. Starts it, so not on the window's thread.
+pub fn program() -> Option<(Program, Option<String>)> {
     let mut command = ffmpeg();
     let beside = Path::new(command.get_program()).is_absolute();
-    command.arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let runs = command.status().is_ok_and(|status| status.success());
-    runs.then_some(if beside { Program::Beside } else { Program::Installed })
+    let said = answer(command.arg("-version"), PATIENCE)?;
+    let version = said.strip_prefix("ffmpeg version ").and_then(|rest| rest.split_whitespace().next());
+    Some((if beside { Program::Beside } else { Program::Installed }, version.map(str::to_owned)))
+}
+
+/// What the program prints, if it ends well within `patience`. One that takes longer is ended.
+fn answer(command: &mut Command, patience: Duration) -> Option<String> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let stdout = child.stdout.take().expect("stdout is piped");
+    // Read meanwhile: with a full pipe it would never end.
+    let said = std::thread::spawn(move || tail(stdout));
+    let until = Instant::now() + patience;
+    loop {
+        match child.try_wait() {
+            // Joined only now: what it may have started itself can hold the pipe open after a kill.
+            Ok(Some(status)) => return status.success().then(|| said.join().unwrap_or_default()),
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 pub(super) fn open(path: &Path) -> Result<File, Error> {
@@ -261,9 +285,18 @@ fn tail(mut from: impl Read) -> String {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::channel;
-    use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_program_that_gives_no_answer_is_ended() {
+        // Runs for about a minute.
+        let mut ping = Command::new("ping");
+        ping.args(["-n", "60", "127.0.0.1"]);
+        let asked = Instant::now();
+        assert_eq!(answer(&mut ping, Duration::from_millis(200)), None);
+        assert!(asked.elapsed() < Duration::from_secs(30));
+    }
 
     #[test]
     fn a_cancel_reaches_an_ffmpeg_that_is_being_waited_for() {
