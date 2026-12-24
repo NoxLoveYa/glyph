@@ -1,10 +1,12 @@
 //! Finding and running FFmpeg.
 
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -37,25 +39,64 @@ pub(super) fn spawn_error(e: std::io::Error) -> Error {
     Error::new(message, e)
 }
 
-/// Ends a reader's FFmpeg from any thread: a `read` that is waiting comes back with `None`.
+/// Ends a reader's or a movie's FFmpeg from any thread: a `read` that is waiting comes back with `None`, a `finish`
+/// with `Saved::Cancelled`.
 #[derive(Clone)]
 pub struct Canceller(Arc<Shared>);
 
 struct Shared {
     cancelled: AtomicBool,
     child: Mutex<Child>,
+    /// Cancels as soon as the FFmpeg with this number has been started by `run`.
+    #[cfg(test)]
+    stop_at: AtomicU32,
 }
 
 impl Canceller {
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::SeqCst);
+        self.end();
+    }
+
+    /// Whether `cancel` has been called.
+    pub fn cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn end(&self) {
         let mut child = self.child();
         let _ = child.kill();
         let _ = child.wait();
     }
 
-    pub(super) fn cancelled(&self) -> bool {
-        self.0.cancelled.load(Ordering::SeqCst)
+    /// Runs another FFmpeg to its end in the place of the one before, where a cancel reaches it too. `feed` goes to its
+    /// stdin if that is a pipe. Gives what it said on stderr and whether all of `feed` went in; `None` after a cancel.
+    pub(super) fn run(&self, command: &mut Command, feed: &[u8]) -> Result<Option<(Output, bool)>, Error> {
+        let (stdin, mut stderr) = {
+            // Looked at with the child in hand: a cancel either comes first and is seen, or ends the new one.
+            let mut current = self.child();
+            if self.cancelled() {
+                return Ok(None);
+            }
+            let mut child = command.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(spawn_error)?;
+            let pipes = (child.stdin.take(), child.stderr.take().expect("stderr is piped"));
+            *current = child;
+            pipes
+        };
+        #[cfg(test)]
+        if self.0.stop_at.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.cancel();
+        }
+        let fed = stdin.is_none_or(|mut stdin| stdin.write_all(feed).is_ok());
+        let mut log = Vec::new();
+        let _ = stderr.read_to_end(&mut log);
+        let status = self.child().wait().map_err(|e| Error::new(NOT_STARTED, e))?;
+        Ok((!self.cancelled()).then_some((Output { status, stdout: Vec::new(), stderr: log }, fed)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn stop_at(&self, number: u32) {
+        self.0.stop_at.store(number, Ordering::SeqCst);
     }
 
     pub(super) fn child(&self) -> MutexGuard<'_, Child> {
@@ -74,7 +115,12 @@ impl Process {
         let mut child = command.stderr(Stdio::piped()).spawn().map_err(spawn_error)?;
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let stderr = child.stderr.take().expect("stderr is piped");
-        let canceller = Canceller(Arc::new(Shared { cancelled: AtomicBool::new(false), child: Mutex::new(child) }));
+        let canceller = Canceller(Arc::new(Shared {
+            cancelled: AtomicBool::new(false),
+            child: Mutex::new(child),
+            #[cfg(test)]
+            stop_at: AtomicU32::new(0),
+        }));
         let log = Some(std::thread::spawn(move || tail(stderr)));
         Ok((Self { canceller, log }, stdin, stdout))
     }
@@ -85,8 +131,9 @@ impl Process {
 
     /// Waits for FFmpeg to end. The error is the technical side of what went wrong.
     pub fn wait(&mut self) -> Result<(), String> {
-        let status = self.canceller.child().wait();
+        // The log first: it ends when FFmpeg does, and until then the child is free for a cancel.
         let log = self.log.take().and_then(|log| log.join().ok()).unwrap_or_default();
+        let status = self.canceller.child().wait();
         match status {
             Ok(status) if status.success() => Ok(()),
             Ok(status) => Err(format!("{status}: {log}")),
@@ -97,7 +144,8 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        self.canceller.cancel();
+        // Not a cancel: who holds a canceller must not be told of one they didn't ask for.
+        self.canceller.end();
         let _ = self.log.take().map(JoinHandle::join);
     }
 }
@@ -110,4 +158,29 @@ fn tail(mut from: impl Read) -> String {
         kept.drain(..kept.len().saturating_sub(LOG_KEPT));
     }
     String::from_utf8_lossy(&kept).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_cancel_reaches_an_ffmpeg_that_is_being_waited_for() {
+        // Frames that never come.
+        let mut command = ffmpeg();
+        command.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-video_size", "8x8", "-i", "pipe:0", "-f", "null", "-"]);
+        let (mut process, stdin, _) = Process::spawn(command.stdin(Stdio::piped())).unwrap();
+        let canceller = process.canceller();
+        let (send, done) = channel();
+        let waiting = std::thread::spawn(move || send.send(process.wait().is_err()));
+        // On a thread of its own: a cancel that is kept waiting fails the test instead of hanging it.
+        let cancelling = std::thread::spawn(move || canceller.cancel());
+        assert_eq!(done.recv_timeout(Duration::from_secs(60)), Ok(true));
+        waiting.join().unwrap().unwrap();
+        cancelling.join().unwrap();
+        drop(stdin);
+    }
 }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::UNREADABLE;
 use super::picture::unreadable;
-use super::process::{ffmpeg, input, open, spawn_error};
+use super::process::{Canceller, ffmpeg, input, open, spawn_error};
 use crate::Error;
 
 /// Used where a file says nothing usable about its frame rate.
@@ -112,12 +112,12 @@ pub fn probe(path: &Path) -> Result<Media, Error> {
 }
 
 /// The codec of the file's sound, if it has any that FFmpeg can find.
-pub(super) fn sound_codec(path: &Path) -> Option<String> {
+pub(super) fn sound_codec(path: &Path, canceller: &Canceller) -> Option<String> {
     let mut command = ffmpeg();
     command.args(["-loglevel", "info"]);
     input(&mut command, open(path).ok()?);
     // With nothing to write FFmpeg fails, after it has said what is in the file.
-    let output = command.output().ok()?;
+    let (output, _) = canceller.run(&mut command, &[]).ok()??;
     parse_info(&String::from_utf8_lossy(&output.stderr)).sound
 }
 
