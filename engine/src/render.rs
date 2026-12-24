@@ -2,6 +2,8 @@
 
 use wgpu::util::DeviceExt as _;
 
+mod html;
+
 use crate::{
     Frame,
     font::Atlas,
@@ -28,6 +30,7 @@ pub struct Renderer {
     choose: wgpu::RenderPipeline,
     paint: wgpu::RenderPipeline,
     original: wgpu::RenderPipeline,
+    clear: wgpu::RenderPipeline,
     /// The picture, then each half as large as the one before.
     picture: Vec<wgpu::TextureView>,
     characters: Vec<char>,
@@ -36,6 +39,8 @@ pub struct Renderer {
     /// A character and its colour for each cell of the last drawing.
     cells: wgpu::Texture,
     drawing: wgpu::Texture,
+    /// The settings of the last drawing.
+    painted: Settings,
     /// What the cells are of, as long as the atlas is the same.
     drawn: Option<(Look, Grid)>,
 }
@@ -165,6 +170,7 @@ impl Renderer {
             choose: pipeline("choose", COLOUR),
             paint: pipeline("paint", COLOUR),
             original: pipeline("original", COLOUR),
+            clear: pipeline("clear", COLOUR),
             layout,
             picture: vec![view(&empty)],
             characters: Vec::new(),
@@ -177,6 +183,7 @@ impl Renderer {
             atlas: view(&empty),
             cells: empty.clone(),
             drawing: empty,
+            painted: Settings::default(),
             drawn: None,
         };
         renderer.set_atlas(&Atlas {
@@ -275,6 +282,7 @@ impl Renderer {
         let size = ((cells.0 * grid.cell_width).min(limit), (cells.1 * grid.cell_height).min(limit));
         self.drawing = texture(&self.device, size, COLOUR);
         self.pass(&self.paint, settings, &[&view(&self.cells)], &self.drawing);
+        self.painted = settings;
         self.drawn = Some((look.clone(), grid));
         self.drawing.clone()
     }
@@ -292,6 +300,20 @@ impl Renderer {
     /// The last drawing. Waits for the GPU.
     pub fn read(&self) -> Frame {
         Frame { width: self.drawing.width(), height: self.drawing.height(), rgba: self.download(&self.drawing) }
+    }
+
+    /// The last drawing with only its characters opaque, in straight alpha, for a file to lay over something else. Over
+    /// the ground colour it is the drawing again. As `text`, it needs the atlas of that drawing. Waits for the GPU.
+    pub fn read_transparent(&self) -> Frame {
+        let (width, height) = (self.drawing.width(), self.drawing.height());
+        let target = texture(&self.device, (width, height), COLOUR);
+        self.pass(&self.clear, self.painted, &[&view(&self.cells)], &target);
+        Frame { width, height, rgba: self.download(&target) }
+    }
+
+    /// The last drawing as a web page of its own, with the `look` and `grid` it was drawn with. Waits for the GPU.
+    pub fn html(&self, look: &Look, grid: Grid) -> String {
+        html::page(&self.download(&self.cells), self.cells.width(), &self.characters, look, grid.aspect)
     }
 
     /// The last drawing as lines of characters. Waits for the GPU.
@@ -689,6 +711,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_transparent_drawing_over_its_ground_is_the_drawing() {
+        let mut renderer = renderer(" ");
+        let colours = |x: u32, y: u32| [(x * 6) as u8, (y * 8) as u8, 255 - (x * 4) as u8, 255];
+        let rgba = (0..40 * 30).flat_map(|i| colours(i % 40, i / 40)).collect();
+        renderer.set_picture(&Frame { width: 40, height: 30, rgba });
+        let fonts = Fonts::load();
+        let grid = Grid::new((40, 30), 20, fonts.aspect(&Look::default().font, 1.0).unwrap(), 240);
+        for (ink, ground) in
+            [(Ink::Picture, [12, 11, 10]), (Ink::Picture, [240, 235, 220]), (Ink::One([250, 180, 20]), [20, 40, 90])]
+        {
+            let look = Look { ink, ground, ..Look::default() };
+            renderer.set_atlas(&fonts.atlas(&look, (grid.cell_width, grid.cell_height)).unwrap());
+            renderer.draw(&look, grid);
+            let (drawn, clear) = (renderer.read(), renderer.read_transparent());
+            assert_eq!((clear.width, clear.height), (drawn.width, drawn.height));
+            let (mut empty, mut soft, mut full) = (0, 0, 0);
+            for (over, under) in clear.rgba.as_chunks::<4>().0.iter().zip(drawn.rgba.as_chunks::<4>().0) {
+                let alpha = f32::from(over[3]) / 255.0;
+                for channel in 0..3 {
+                    let seen = f32::from(over[channel]) * alpha + f32::from(ground[channel]) * (1.0 - alpha);
+                    assert!((seen - f32::from(under[channel])).abs() <= 1.6, "{over:?} over {ground:?}: {under:?}");
+                }
+                match over[3] {
+                    0 => empty += 1,
+                    255 => full += 1,
+                    _ => soft += 1,
+                }
+                if let (Ink::One(colour), 255) = (ink, over[3]) {
+                    assert!((0..3).all(|i| over[i].abs_diff(colour[i]) <= 1), "{over:?}");
+                }
+            }
+            assert!(empty > 0 && soft > 0 && full > 0, "{empty} {soft} {full}");
+        }
+    }
+
+    #[test]
+    fn the_page_has_a_line_for_each_row() {
+        let mut renderer = renderer(" <");
+        renderer.set_picture(&picture(8, 8, |_, _| 255));
+        let look = look(Style::Shading);
+        renderer.draw(&look, grid(4, 3));
+        let page = renderer.html(&look, grid(4, 3));
+        let pre = &page[page.find("<pre>").unwrap()..page.find("</pre>").unwrap()];
+        assert_eq!((pre.lines().count(), pre.matches("&lt;").count()), (3, 12), "{page}");
+    }
     #[test]
     fn any_size_of_picture_draws() {
         let mut renderer = renderer(" /@");

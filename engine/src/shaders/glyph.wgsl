@@ -267,3 +267,24 @@ fn line(cell: vec2i, had: i32) -> i32 {
     let ink = select(pow((cell.rgb + 0.055) / 1.055, vec3f(2.4)), cell.rgb / 12.92, cell.rgb <= vec3f(0.04045));
     return vec4f(encode(mix(look.ground, ink, cover)), 1.0);
 }
+
+// `paint` without the ground, with straight alpha. Programs mix in sRGB, not in light, so the alpha is not the coverage
+// but what gives the same pixel over the ground there. The colour is the ink's, moved at soft edges where the three
+// channels would want different alphas.
+@fragment fn clear(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let at = vec2i(p.xy);
+    let size = vec2i(look.cell);
+    let cell = textureLoad(first, at / size, 0);
+    let cover = textureLoad(atlas, at % size, i32(round(cell.a * 255.0)), 0).r;
+    let ink = select(pow((cell.rgb + 0.055) / 1.055, vec3f(2.4)), cell.rgb / 12.92, cell.rgb <= vec3f(0.04045));
+    let under = encode(look.ground);
+    let step = cell.rgb - under;
+    let seen = encode(mix(look.ground, ink, cover)) - under;
+    let part = select(seen / step, vec3f(0.0), abs(step) < vec3f(0.002));
+    var alpha = max(max(part.x, part.y), part.z);
+    // Ink of the ground's own colour: nothing to tell by.
+    if (alpha <= 0.0) { alpha = cover; }
+    alpha = ceil(clamp(alpha, 0.0, 1.0) * 255.0 - 0.01) / 255.0;
+    if (alpha <= 0.0) { return vec4f(cell.rgb, 0.0); }
+    return vec4f(clamp(under + seen / alpha, vec3f(0.0), vec3f(1.0)), alpha);
+}
