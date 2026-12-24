@@ -458,8 +458,12 @@ impl Renderer {
         buffer.map_async(wgpu::MapMode::Read, .., |_| {});
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU is gone");
         let mapped = buffer.get_mapped_range(..).expect("mapped just now");
-        let rows = mapped.chunks_exact(padded as usize);
-        rows.flat_map(|line| &line[..row as usize]).copied().collect()
+        // Row by row, not byte by byte: a video reads every frame back.
+        let mut pixels = Vec::with_capacity(row as usize * texture.height() as usize);
+        for line in mapped.chunks_exact(padded as usize) {
+            pixels.extend_from_slice(&line[..row as usize]);
+        }
+        pixels
     }
 }
 
