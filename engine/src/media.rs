@@ -3,14 +3,21 @@
 //! FFmpeg gets the files of others as an open file, never a name: nothing in a name can be taken for an option, a
 //! protocol or a pattern, and nothing inside a file can make FFmpeg open another one.
 
+mod camera;
 mod pam;
 mod picture;
+mod probe;
 mod process;
 mod temporary;
 #[cfg(test)]
 mod testing;
+mod video;
 
+pub use camera::{Camera, cameras};
 pub use picture::{read_picture, write_png};
+pub use probe::{Clip, Media, probe};
+pub use process::Canceller;
+pub use video::Video;
 
 const MOST_PIXELS: u64 = 100_000_000;
 
@@ -20,3 +27,6 @@ const TOO_LARGE: &str = "This picture is larger than 100 megapixels. Make it sma
 const UNSAVED: &str = "Glyph couldn't save the picture. Check that the disk has space, or choose another folder.";
 const NO_FFMPEG: &str = "Glyph can't find FFmpeg. Put ffmpeg.exe next to the app, then try again.";
 const NOT_STARTED: &str = "Glyph couldn't run FFmpeg. Restart the app and try again.";
+const BROKEN: &str = "Glyph couldn't read the rest of this video. The file may be damaged; try another copy.";
+const NO_CAMERA: &str =
+    "Glyph can't use this camera. Check that it's plugged in and that no other app is using it, then try again.";
