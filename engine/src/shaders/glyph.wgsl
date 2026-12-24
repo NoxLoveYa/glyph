@@ -190,7 +190,7 @@ fn line(cell: vec2i) -> i32 {
         // contrast in it, the more the place of the ink.
         let low = min(min(min(goal[0], goal[1]), min(goal[2], goal[3])), min(goal[4], goal[5]));
         let high = max(max(max(goal[0], goal[1]), max(goal[2], goal[3])), max(goal[4], goal[5]));
-        let shaped = mix(0.02, 1.0, smoothstep(0.08, 0.4, high - low));
+        let shaped = smoothstep(0.1, 0.4, high - low);
         let upper = vec4f(goal[0], goal[1], goal[2], goal[3]);
         let lower = vec2f(goal[4], goal[5]);
         let middle = (dot(upper, vec4f(1.0)) + dot(lower, vec2f(1.0))) / 6.0;

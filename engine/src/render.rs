@@ -269,8 +269,9 @@ impl Renderer {
     pub fn text(&self) -> String {
         let cells = self.download(&self.cells);
         let lines = cells.chunks_exact(self.cells.width() as usize * 4);
-        let lines = lines
-            .map(|line| -> String { line.chunks_exact(4).map(|cell| self.characters[usize::from(cell[3])]).collect() });
+        let lines = lines.map(|line| -> String {
+            line.as_chunks::<4>().0.iter().map(|cell| self.characters[usize::from(cell[3])]).collect()
+        });
         lines.collect::<Vec<_>>().join("\n")
     }
 
