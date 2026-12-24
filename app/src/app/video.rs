@@ -64,10 +64,12 @@ pub fn card(path: &Path) -> Result<(Frame, String), Error> {
 
 fn lenses() -> Result<Vec<Lens>, Error> {
     #[cfg(debug_assertions)]
-    if let Some(file) = std::env::var_os("GLYPH_CAMERA")
-        && let Media::Video(clip) = probe(Path::new(&file))?
-    {
-        return Ok(vec![Lens::File(clip)]);
+    if let Ok(files) = std::env::var("GLYPH_CAMERA") {
+        let lens = |file: &str| match probe(Path::new(file)) {
+            Ok(Media::Video(clip)) => Some(Lens::File(name(Path::new(file)).into(), clip)),
+            _ => None,
+        };
+        return Ok(files.split(';').filter_map(lens).collect());
     }
     Ok(cameras()?.into_iter().map(Lens::Camera).collect())
 }

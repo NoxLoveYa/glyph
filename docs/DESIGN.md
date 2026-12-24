@@ -15,11 +15,14 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `app/` | The window. Only it knows Slint and the kit |
 | `app/src/worker.rs` | The one thread that has the fonts and the `Renderer`: views, the cards of the looks, export, copy |
 | `app/src/app.rs` | From the controls to a `View` for the worker, and back; zoom, looks, fonts, recent files, full screen, messages |
+| `app/src/app/video.rs` | The same for what moves: the timeline, the camera, saving and recording, closing meanwhile |
+| `app/src/play.rs` | `Player`: the thread that reads a video by a clock, or a camera, and keeps the newest frame in a `Slot` |
+| `app/src/save.rs` | A `Job`: a video saved or a camera recorded, with threads and a renderer of its own |
 | `app/src/settings.rs` | `Settings` (a `Look` and how the picture is turned) and `History`: undo and redo |
 | `app/src/store.rs` | `settings.json` and `looks.json` in `%APPDATA%\Glyph` |
 | `app/src/looks.rs` | The looks that come with Glyph, and "Surprise me" |
 | `app/src/shots.rs` | Debug builds: photographs the window from inside, by the script named in `GLYPH_SHOTS` |
-| `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `state.slint` what both sides share |
+| `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `player.slint` the row under it for what moves, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `state.slint` what both sides share |
 
 ## Contract
 
@@ -102,7 +105,20 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - A look is everything but the picture. How the picture is turned belongs to the picture: it can be undone, but no look
   has it.
 - An undo step ends where a control is let go. Every change of a setting ends in `App::settled`.
-- The cards of the looks are drawn by the worker only while no view waits.
+- The cards of the looks are drawn by the worker one at a time, after a drawing or while nothing waits. Of a video they show
+  the frame it was opened or paused at.
+- A clock says which frame of a video is due. One that comes too late is skipped; from the reading to the window there is
+  room for one frame at each step (`Slot`, `Showing`) and a newer one takes its place, so nothing queues. The worker draws
+  after each frame: frames that come quicker than it draws must not keep it from drawing.
+- While the timeline is held, a seek on its way may land, so that there is always something to see; one that is let go ends
+  it. The end of the marked part is the first second no longer in it.
+- A video is read at 4 pixels for each column, at least 1280 on its longest side (`play::most`), and saved from the same
+  size: the same pixels give the same characters. Its grid comes from its own size.
+- All renderers share the one device Slint gives; several made side by side can hang while the drivers load. That goes for
+  tests too.
+- A camera is only switched on by a click, and off when anything else opens. A recording is never lost: whatever ends it,
+  it is saved. It keeps the size it started with, whatever happens to the look.
+- `GLYPH_CAMERA` gives debug builds video files for cameras, with a `;` between them. Tests never open a real one.
 - What the user made is never lost: files are written beside and renamed; one that can't be parsed is renamed to `.bak` (then
   `.1.bak`) and said; one that can't be opened is not written. A new field needs a default (`#[serde(default)]`).
   `looks.json` is read again before each change, as another window may have written it.

@@ -86,8 +86,8 @@ component Handle inherits Rectangle {
 }
 
 component Timeline inherits Rectangle {
-    // Room for the brackets.
-    property <length> inset: 17px;
+    // Room for the brackets, and some air beside them.
+    property <length> inset: 20px;
     property <length> run: max(1px, root.width - 2 * root.inset);
     property <bool> known: Studio.length > 0;
     property <float> aimed;

@@ -512,7 +512,7 @@ impl Live {
     pub fn open(source: &Lens, most: u32) -> Result<(Self, Frame), Error> {
         let mut live = match source {
             Lens::Camera(camera) => Self { video: Video::camera(camera, most)?, file: None },
-            Lens::File(clip) => {
+            Lens::File(_, clip) => {
                 Self { video: Video::open(clip, 0.0, most)?, file: Some((clip.clone(), Instant::now(), 0.0)) }
             }
         };
@@ -545,14 +545,14 @@ pub enum Lens {
     Camera(Camera),
     /// Only debug builds make one.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
-    File(Clip),
+    File(String, Clip),
 }
 
 impl Lens {
     pub fn name(&self) -> &str {
         match self {
             Self::Camera(camera) => &camera.name,
-            Self::File(_) => "Stand-in camera",
+            Self::File(name, _) => name,
         }
     }
 }

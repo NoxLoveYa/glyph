@@ -5,10 +5,16 @@
 //! `click <x> <y>`, `double <x> <y>`, `hover <x> <y>`, `press <key>` such as `F1` or `Down`, `hold <key>`, `let-go <key>`,
 //! `full`, which only the window knows, not the screen `say` to print what is set, `save`, `drag <x> <y> <x> <y>`, `wheel <x> <y> <pixels>`, `type <text>`, `wait <milliseconds>`, `shot <file>`.
 //! For what moves: `camera`, `seek <second>`, `mark <from> <until>`, `movie <file>`, `record <file>`, `stop`, `saved` to
-//! wait for the end of either, `count` to print the drawings since the last count, `minimise <0 or 1>`. The camera is a
-//! video file that `GLYPH_CAMERA` names. The app closes after the last.
+//! wait for the end of either, `count` to print the drawings shown since the last count, `minimise <0 or 1>`, `close`, `land <second>` to
+//! print how long a seek takes. The cameras are
+//! the video files that `GLYPH_CAMERA` names, with a `;` between them. The app closes after the last.
 
-use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use engine::{Frame, media::write_png};
 use slint::{
@@ -63,7 +69,31 @@ fn next(window: slint::Weak<MainWindow>, kit: nuk::Kit, app: Arc<App>, mut steps
             steps.push_front("wait 50".into());
             return next(window, kit, app, steps);
         }
+        if let Some(to) = step.strip_prefix("land ") {
+            let to = to.parse().expect("a number");
+            app.seek(to, false);
+            return landed(window, kit, app, steps, to, Instant::now());
+        }
         run(&open, &kit, &app, &step);
+        next(window, kit, app, steps);
+    });
+}
+
+/// Goes on once the frame of this second is shown.
+fn landed(
+    window: slint::Weak<MainWindow>,
+    kit: nuk::Kit,
+    app: Arc<App>,
+    steps: VecDeque<String>,
+    to: f32,
+    since: Instant,
+) {
+    slint::Timer::single_shot(Duration::from_millis(1), move || {
+        let Some(open) = window.upgrade() else { return };
+        if (open.global::<Studio>().get_at() - to).abs() > 0.02 {
+            return landed(window, kit, app, steps, to, since);
+        }
+        eprintln!("landed on {to} after {} ms", since.elapsed().as_millis());
         next(window, kit, app, steps);
     });
 }
@@ -165,10 +195,11 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
         "stop" => app.stop_recording(),
         "saved" => {}
         "minimise" => window.window().set_minimized(number(0) > 0.0),
+        "close" => window.window().dispatch_event(WindowEvent::CloseRequested),
         "count" => {
-            let drawn = crate::worker::DRAWN.swap(0, std::sync::atomic::Ordering::Relaxed);
+            let shown = crate::app::SHOWN.swap(0, std::sync::atomic::Ordering::Relaxed);
             eprintln!(
-                "{drawn} drawings, at {} of {}, playing {}",
+                "{shown} shown, at {} of {}, playing {}",
                 studio.get_at(),
                 studio.get_length(),
                 studio.get_playing()

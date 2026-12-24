@@ -33,6 +33,10 @@ use video::{Found, Moving, card, look_at};
 
 mod video;
 
+/// How many drawings the window got, for `shots.rs`.
+#[cfg(debug_assertions)]
+pub static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Pixels across for a character that is easy to read, and the most there is any use for.
 const CLOSE_UP: u32 = 10;
 const CLOSEST: u32 = 48;
@@ -909,6 +913,8 @@ impl App {
     }
 
     fn show(&self, shown: Shown) {
+        #[cfg(debug_assertions)]
+        SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let Shown { texture, grid, scale, fitting_cell, font, stage, id, seconds } = shown;
         let Ok(drawing) = Image::try_from(texture) else { return };
         self.with(|studio| {

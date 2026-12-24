@@ -254,8 +254,6 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
         if stale {
             match worker.show() {
                 Some(Ok(shown)) => {
-                    #[cfg(debug_assertions)]
-                    DRAWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if let Some(job) = worker.recording.upgrade() {
                         worker.tell_view(&job);
                     }
@@ -272,10 +270,6 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
         }
     }
 }
-
-/// How many drawings there were, for `shots.rs`.
-#[cfg(debug_assertions)]
-pub static DRAWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// A renderer and what its atlas is of.
 pub struct Drawer {
