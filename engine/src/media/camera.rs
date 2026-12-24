@@ -160,6 +160,7 @@ impl Video {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{PipeWriter, pipe};
     use std::sync::mpsc::channel;
 
     use super::*;
@@ -200,12 +201,13 @@ mod tests {
         assert_eq!(video.read(&mut frame).unwrap(), None);
     }
 
-    /// A camera that takes forever: frames that never come. Its stdin is what keeps it open.
-    fn silent() -> Command {
+    /// A camera that takes forever: frames that never come, for as long as the pipe is held.
+    fn silent() -> (Command, PipeWriter) {
+        let (read, held) = pipe().unwrap();
         let mut command = ffmpeg();
         command.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-video_size", "8x8", "-i", "pipe:0"]);
-        command.stdin(Stdio::piped());
-        command
+        command.stdin(read);
+        (command, held)
     }
 
     #[test]
@@ -218,7 +220,8 @@ mod tests {
 
         // While the first frame is waited for.
         let cancel = Cancellers::default();
-        let mut video = Video::live(silent(), Duration::from_secs(3600), &cancel).unwrap();
+        let (silent, _held) = silent();
+        let mut video = Video::live(silent, Duration::from_secs(3600), &cancel).unwrap();
         let (send, done) = channel();
         std::thread::spawn(move || send.send(video.first(&mut Frame::default()).is_err()));
         cancel.cancel();
@@ -227,7 +230,8 @@ mod tests {
 
     #[test]
     fn a_camera_that_sends_nothing_is_not_waited_for_forever() {
-        let mut video = Video::live(silent(), Duration::from_millis(100), &Cancellers::default()).unwrap();
+        let (silent, _held) = silent();
+        let mut video = Video::live(silent, Duration::from_millis(100), &Cancellers::default()).unwrap();
         assert_eq!(video.first(&mut Frame::default()).unwrap_err().message, NO_PICTURE);
     }
 }
