@@ -38,15 +38,27 @@ pub fn built_in() -> Vec<Named> {
         ),
         look(
             "Amber terminal",
-            Look { font: font("VT323"), contrast: 0.15, ink: Ink::One([255, 176, 32]), ground: [22, 12, 2], ..plain() },
+            Look {
+                style: Style::Shading,
+                font: font("VT323"),
+                line_height: 0.8,
+                contrast: 0.1,
+                ink: Ink::One([255, 176, 32]),
+                ground: [22, 12, 2],
+                ..plain()
+            },
         ),
         look(
             "Newspaper",
             Look {
-                font: font("IBM Plex Mono"),
-                contrast: 0.2,
+                columns: 180,
+                style: Style::Shading,
+                font: font("Press Start 2P"),
+                line_height: 0.9,
+                exposure: 0.4,
+                contrast: 0.1,
                 invert: true,
-                ink: Ink::One([28, 26, 24]),
+                ink: Ink::One([10, 9, 8]),
                 ground: [243, 239, 229],
                 ..plain()
             },
@@ -54,12 +66,11 @@ pub fn built_in() -> Vec<Named> {
         look(
             "Pixel",
             Look {
-                columns: 64,
+                columns: 80,
                 style: Style::Shading,
                 font: font("Press Start 2P"),
                 characters: SETS[1].into(),
-                exposure: 0.5,
-                contrast: 0.1,
+                exposure: 0.7,
                 ground: [16, 14, 32],
                 ..plain()
             },
@@ -67,12 +78,13 @@ pub fn built_in() -> Vec<Named> {
         look(
             "Line art",
             Look {
-                columns: 160,
+                columns: 140,
                 style: Style::Edges,
+                font: font("Press Start 2P"),
                 characters: " |/-\\_".into(),
-                exposure: 3.0,
+                exposure: 2.4,
                 invert: true,
-                ink: Ink::One([40, 38, 44]),
+                ink: Ink::One([24, 22, 28]),
                 ground: [250, 249, 246],
                 ..plain()
             },
@@ -80,10 +92,13 @@ pub fn built_in() -> Vec<Named> {
         look(
             "Blueprint",
             Look {
+                columns: 200,
                 style: Style::Edges,
                 font: font("Space Mono"),
-                characters: " .:|/-\\_+".into(),
-                ink: Ink::One([214, 230, 255]),
+                characters: " .:|/-\\_+=#".into(),
+                line_height: 0.7,
+                exposure: 0.3,
+                ink: Ink::One([224, 236, 255]),
                 ground: [18, 62, 140],
                 ..plain()
             },
@@ -92,8 +107,9 @@ pub fn built_in() -> Vec<Named> {
             "Green digits",
             Look {
                 style: Style::Shading,
-                characters: SETS[4].into(),
-                contrast: 0.25,
+                characters: " .:0123456789".into(),
+                line_height: 0.8,
+                exposure: 0.4,
                 ink: Ink::One([72, 240, 120]),
                 ground: [2, 14, 6],
                 ..plain()
@@ -101,7 +117,6 @@ pub fn built_in() -> Vec<Named> {
         ),
     ]
 }
-
 /// Parts that go together whatever is drawn. The last value says that the ground is light.
 const COLOURS: [(Option<[u8; 3]>, [u8; 3], bool); 14] = [
     (None, [12, 11, 10], false),

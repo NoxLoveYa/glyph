@@ -22,7 +22,9 @@ use crate::settings::Turn;
 pub const MOST: u32 = 8192;
 /// Pixels across from which a picture reads as characters, and the columns that are plenty.
 const READABLE_CELL: u32 = 4;
-const READABLE_COLUMNS: u32 = 160;
+const READABLE_COLUMNS: u32 = 200;
+/// Whole pixels leave this much of the stage empty before a drawing is made too large and shown smaller.
+const MOST_EMPTY: f32 = 0.1;
 const FEWEST_COLUMNS: u32 = 40;
 /// Pixels across for a character in an exported drawing, at least.
 const EXPORTED_CELL: u32 = 12;
@@ -54,7 +56,7 @@ pub struct View {
     pub stage: (u32, u32),
     /// Pixels across for a character, or as many as fit.
     pub cell: Option<u32>,
-    /// Not more columns than can be read, and at most `READABLE_COLUMNS`.
+    /// As many columns as can be read and fill the stage, at most `READABLE_COLUMNS`.
     pub choose_columns: bool,
     pub original: bool,
     pub turn: Turn,
@@ -63,7 +65,7 @@ pub struct View {
 pub struct Shown {
     pub texture: wgpu::Texture,
     pub grid: Grid,
-    /// Below 1 where not even characters one pixel wide fit.
+    /// Below 1 where the drawing is larger than the stage.
     pub scale: f32,
     /// What fits, whether or not it is what is shown.
     pub fitting_cell: u32,
@@ -260,7 +262,7 @@ impl Worker {
         let fitting = largest(picture, look.columns, aspect, view.stage);
         let grid = match view.cell {
             Some(cell) => largest(picture, look.columns, aspect, ((cell * look.columns).min(MOST), MOST)),
-            None => fitting,
+            None => filling(picture, fitting, aspect, view.stage),
         };
         let drawn = if view.original {
             Ok(self.gpu.as_ref()?.renderer.original(look, grid.size()))
@@ -404,12 +406,21 @@ fn largest(picture: (u32, u32), columns: u32, aspect: f32, room: (u32, u32)) -> 
     }
 }
 
-/// As many columns as still have readable cells when the whole picture is on the stage.
-fn readable_columns(picture: (u32, u32), aspect: f32, stage: (u32, u32)) -> u32 {
-    let readable = |columns: &u32| largest(picture, *columns, aspect, stage).cell_width >= READABLE_CELL;
-    (FEWEST_COLUMNS..=READABLE_COLUMNS).rev().find(readable).unwrap_or(FEWEST_COLUMNS)
+/// Cells a pixel wider than those that fit if these leave too much of the stage empty.
+fn filling(picture: (u32, u32), fitting: Grid, aspect: f32, stage: (u32, u32)) -> Grid {
+    let filled = |size: (u32, u32)| (size.0 as f32 / stage.0 as f32).max(size.1 as f32 / stage.1 as f32);
+    if filled(fitting.size()) >= 1.0 - MOST_EMPTY {
+        return fitting;
+    }
+    Grid::new(picture, fitting.columns, aspect, (fitting.cell_width + 1) * fitting.columns)
 }
 
+/// As many columns as fill the stage with the smallest cells that can be read, or with larger ones if those are plenty.
+fn readable_columns(picture: (u32, u32), aspect: f32, stage: (u32, u32)) -> u32 {
+    let fits = |columns: u32, cell: u32| Grid::new(picture, columns, aspect, columns * cell).size().1 <= stage.1;
+    let columns = |cell: u32| (1..=stage.0 / cell).rev().find(|columns| fits(*columns, cell)).unwrap_or(1);
+    (READABLE_CELL..).map(columns).find(|columns| *columns <= READABLE_COLUMNS).unwrap_or(1).max(FEWEST_COLUMNS)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,7 +447,9 @@ mod tests {
         assert_eq!(tall.size(), (500, 1000));
         assert_eq!(largest((1, 5000), 40, 2.0, (100, 100)).cell_width, 1);
         assert_eq!(readable_columns((1000, 1000), 2.0, (2000, 400)), 100);
-        assert_eq!(readable_columns((1000, 1000), 2.0, (2000, 2000)), 160);
+        // Cells of 10 pixels are the first with at most 200 columns.
+        assert_eq!(readable_columns((1000, 1000), 2.0, (2000, 2000)), 200);
+        assert_eq!(readable_columns((1000, 500), 2.0, (1206, 2000)), 172);
         assert_eq!(readable_columns((1, 5000), 2.0, (100, 100)), 40);
     }
 }
