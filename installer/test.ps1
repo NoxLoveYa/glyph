@@ -21,7 +21,7 @@ $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\${id}_is1"
 $root = "$env:LOCALAPPDATA\Temp\glyph-setup-test-$PID"
 # A letter outside the code page of Windows: the shortcut must still be recognised.
 $app = "$root\app $([char]0x3A9)"
-$data = "$root\data"
+$data = "$root\roaming\data"
 $desktop = "$root\desktop"
 $link = "$desktop\$name.lnk"
 $url = "$desktop\$name.url"
@@ -38,7 +38,8 @@ function Check([bool]$Ok, [string]$What) {
 # The setup without its window. Not Start-Process -Wait: that waits for all it starts, and would hide a window that
 # returns too early.
 function Invoke-Setup([string]$Arguments) {
-    $process = Start-Process $setup "/SILENT $Arguments" -PassThru
+    # Its error output says why it failed, as the window would.
+    $process = Start-Process $setup "/SILENT $Arguments" -PassThru -RedirectStandardError "$root\said.txt"
     $null = $process.Handle # Without it there is no exit code.
     if (-not $process.WaitForExit(120000)) {
         taskkill /T /F /PID $process.Id | Out-Null
@@ -84,6 +85,24 @@ function New-Link {
     New-Item -ItemType Junction $licences -Target $outside | Out-Null
 }
 
+# Refuses this user one right on a folder or a link. Allow takes all of it back, in the same order: a folder that can be
+# listed again lets the link in it be changed.
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$denied = [Collections.Generic.List[string]]::new()
+function Deny([string]$At, [string]$Right) {
+    icacls $At /deny "${me}:($Right)" /L | Out-Null
+    if ($LASTEXITCODE) { throw "$Right could not be refused on $At" }
+    $denied.Add($At)
+}
+function Allow {
+    foreach ($at in $denied) {
+        if (-not (Test-Path -LiteralPath $at)) { continue }
+        icacls $at /remove:d $me /L | Out-Null
+        if ($LASTEXITCODE) { Write-Warning "$at is still refused." }
+    }
+    $denied.Clear()
+}
+
 Add-Type -Namespace Setup -Name Test -MemberDefinition @"
 [DllImport("kernel32", CharSet = CharSet.Unicode)]
 public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string file, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
@@ -100,6 +119,9 @@ try {
     [IO.File]::WriteAllText("$root\app.iss", $iss, $utf8)
     $iss = [IO.File]::ReadAllText("$PSScriptRoot\setup.iss").Replace('{autodesktop}', $desktop).
         Replace('{autoprograms}', "$root\programs").Replace('"window.iss"', "`"$PSScriptRoot\window.iss`"")
+    # Without the guard of newer Inno Setup, which follows no junction made without admin rights: the links here would
+    # test that guard, not window.iss. So it is for Windows before 22H2, and for a junction an admin made.
+    $iss = $iss.Replace('[Setup]', "[Setup]`r`nRedirectionGuard=no")
     [IO.File]::WriteAllText("$root\setup.iss", $iss, $utf8)
     Set-Content "$root\stage\glyph.exe" 'stands for the program'
     New-Item -ItemType Directory "$root\stage\ffmpeg-licences" | Out-Null
@@ -197,6 +219,29 @@ try {
     Uninstall
     Check ((Get-Bytes "$outside\zlib.txt") -ceq $theirs) 'and once it is free, what is behind it still stays'
 
+    # Windows refuses to list the folder of the app, while what is in it still opens by name. Removing, as Inno Setup
+    # itself can't update in such a folder.
+    Install ''
+    New-Link
+    Deny $app 'RD'
+    Uninstall
+    Allow
+    Check ((Get-Bytes "$outside\zlib.txt") -ceq $theirs) 'a link is seen where the folder above it can''t be listed'
+    # And Windows refuses to say what the link itself is.
+    Install ''
+    New-Link
+    Deny $app 'RD'
+    Deny $licences 'RA'
+    foreach ($arguments in '/TASKS=', '/REMOVE') {
+        $ended = Invoke-Setup "$arguments /LOG=`"$root\log.txt`""
+        Check ($ended -eq 1 -and (Get-Bytes "$outside\zlib.txt") -ceq $theirs -and (Test-Path $entry) -and
+            (Test-Path "$app\glyph.exe")) "a folder that can't be looked at stops $arguments, exit $ended"
+        Check ([string](Get-Content "$root\said.txt" -Raw) -match 'let setup check .*ffmpeg-licences') 'and says why'
+    }
+    Allow
+    Uninstall
+    Check ((Get-Bytes "$outside\zlib.txt") -ceq $theirs) 'and once it can be looked at, what is behind it still stays'
+
     Write-Host 'The data'
     $own = 'settings.json', 'looks.json', 'lock', 'settings.json.bak', 'settings.json.1.bak', 'looks.json.12.bak',
         'settings.json.4321.part', 'looks.json.4321-7.part'
@@ -224,12 +269,17 @@ try {
     New-Item -ItemType File -Force "$root\elsewhere\settings.json" | Out-Null
     New-Item -ItemType Junction $data -Target "$root\elsewhere" | Out-Null
     Install ''
+    # Also where the folder above it can't be listed.
+    Deny (Split-Path $data) 'RD'
     Uninstall '/DELETEDATA' 4
+    Allow
     Check (Test-Path "$root\elsewhere\settings.json") 'a data folder that is a link stays, with what is behind it'
     [IO.Directory]::Delete($data)
 }
 finally {
     if ($held) { $held.Close() }
+    # Before anything is deleted: a folder that is still refused can't be.
+    Allow
     # Only what this run wrote.
     Remove-Item $entry -Recurse -ErrorAction SilentlyContinue
     Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue

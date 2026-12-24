@@ -258,8 +258,11 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - The setup replaces or removes a shortcut, on the desktop or in the Start menu, only if it leads to the installed
   `glyph.exe`. Where another one has the name, it stays and Glyph gets none there.
 - A folder of the app below `{app}` that has become a junction or a link is unlinked before an update or an uninstall
-  touches a file: the link goes, what it leads to stays, and where it can't be removed the setup stops. `build.ps1`
-  takes these folders from the stage. `{app}` itself, or a folder above it, may be a link.
+  touches a file: the link goes, what it leads to stays, and where it can't be removed the setup stops. It goes on only
+  where such a folder is surely absent or surely a plain folder: a look Windows refuses, or a file there, stops it too.
+  A data folder that can't be looked at stays, like one that is a link. `build.ps1` takes these folders from the stage.
+  `{app}` itself, or a folder above it, may be a link as far as this check goes; but Inno Setup's RedirectionGuard, which
+  stays on, follows no junction made without administrator rights (Windows 10 22H2 and later): there the setup stops.
 
 ## Steps
 
