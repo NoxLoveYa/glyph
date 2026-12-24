@@ -1,0 +1,56 @@
+import { MenuRow } from "@nuk/nuk.slint";
+
+// What the studio shows and what the controls are set to. Rust reads the settings in `edited`.
+export global Studio {
+    in property <bool> open;
+    // The file, and "160 by 45 characters".
+    in property <string> name;
+    in property <string> line;
+    // The name of the file that is being read.
+    in property <string> opening;
+    in property <bool> exporting;
+
+    // One pixel of it is one of the screen, times `scale` below 1 where the whole would not fit otherwise.
+    in property <image> drawing;
+    in property <float> scale: 1;
+    // The part of the drawing in the middle of the stage, 0 to 1.
+    in-out property <float> centre-x: 0.5;
+    in-out property <float> centre-y: 0.5;
+    in-out property <bool> close-up;
+    in-out property <bool> original;
+    // In pixels of the screen.
+    in-out property <int> stage-width;
+    in-out property <int> stage-height;
+
+    // 0 Shape, 1 Shading, 2 Edges.
+    in-out property <int> style;
+    in-out property <float> columns: 160;
+    // Set by hand, no longer as many as can be read.
+    in-out property <bool> columns-chosen;
+    // The place in the list of sets; the last one is the user's own.
+    in-out property <int> characters;
+    in-out property <string> own;
+    in property <string> font;
+    in property <[MenuRow]> fonts;
+    // The chosen row, or -1.
+    in property <int> font-row: -1;
+    in-out property <float> line-height: 1;
+    in-out property <float> exposure;
+    in-out property <float> contrast;
+    in-out property <float> gamma: 1;
+    in-out property <bool> invert;
+    in-out property <bool> one-colour;
+    in-out property <color> ink: #f6f3ee;
+    in-out property <color> ground: #0c0b0a;
+
+    callback edited();
+    // Nearer or further by a step, around this pixel of the stage.
+    callback zoom(int, float, float);
+    callback pick-file();
+    callback copy-text();
+    callback export-picture();
+    callback pick-font(int);
+    callback pick-font-file();
+    callback say(string);
+    callback fail(string);
+}

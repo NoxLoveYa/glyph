@@ -123,7 +123,7 @@ fn line(cell: vec2i) -> i32 {
             let at = cell * PER_CELL + vec2i(x, y);
             let here = textureLoad(second, at, 0);
             let strength = length(here.xy);
-            if (strength < 0.045) { continue; }
+            if (strength < 0.08) { continue; }
             // Only the ridge of the edge votes, so that its line is one cell wide.
             let across = here.xy / strength;
             let next = vec2i(round(across * min(step.x, step.y) / step * 1.2));
@@ -131,7 +131,7 @@ fn line(cell: vec2i) -> i32 {
             let before = textureLoad(second, clamp(at - next, vec2i(0), last), 0);
             let after = textureLoad(second, clamp(at + next, vec2i(0), last), 0);
             let sides = abs(before.z - after.z);
-            if (length(before.xy) > strength || length(after.xy) >= strength || sides < 0.015) { continue; }
+            if (length(before.xy) > strength || length(after.xy) >= strength || sides < 0.03) { continue; }
             // 0 is level, 90 upright; the picture's y goes down.
             let angle = degrees(atan2(across.x, across.y));
             let up = (angle + 360.0) % 180.0;
@@ -151,7 +151,7 @@ fn line(cell: vec2i) -> i32 {
         }
     }
     let most = max(max(votes.x, votes.y), max(votes.z, votes.w));
-    if (most < 2.0) { return -1; }
+    if (most < 3.0) { return -1; }
     if (votes.x == most) { return i32(look.lines.x); }
     if (votes.y == most) { return i32(look.lines.y); }
     if (votes.w == most) { return i32(look.lines.w); }
@@ -186,6 +186,14 @@ fn line(cell: vec2i) -> i32 {
             }
             goal[i] = most * pow(here / most, 2.0);
         }
+        // Where the cell is flat its ink decides, or the few characters that are as flat would make bands; the more
+        // contrast in it, the more the place of the ink.
+        let low = min(min(min(goal[0], goal[1]), min(goal[2], goal[3])), min(goal[4], goal[5]));
+        let high = max(max(max(goal[0], goal[1]), max(goal[2], goal[3])), max(goal[4], goal[5]));
+        let shaped = mix(0.02, 1.0, smoothstep(0.08, 0.4, high - low));
+        let upper = vec4f(goal[0], goal[1], goal[2], goal[3]);
+        let lower = vec2f(goal[4], goal[5]);
+        let middle = (dot(upper, vec4f(1.0)) + dot(lower, vec2f(1.0))) / 6.0;
         var nearest = 1e9;
         found = 0;
         for (var i = 0; i < i32(look.count); i++) {
@@ -193,9 +201,11 @@ fn line(cell: vec2i) -> i32 {
             let b = glyphs[i][1];
             var far = abs(b.z - wanted);
             if (look.style == SHAPE) {
-                let left = vec4f(goal[0], goal[1], goal[2], goal[3]) - a;
-                let rest = vec2f(goal[4], goal[5]) - b.xy;
-                far = dot(left, left) + dot(rest, rest);
+                let own = (dot(a, vec4f(1.0)) + dot(b.xy, vec2f(1.0))) / 6.0;
+                let above = upper - middle - (a - own);
+                let below = lower - middle - (b.xy - own);
+                let ink = b.z - mix(wanted, middle, shaped);
+                far = 6.0 * ink * ink + shaped * (dot(above, above) + dot(below, below));
             }
             if (far < nearest) {
                 nearest = far;

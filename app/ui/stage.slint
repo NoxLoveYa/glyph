@@ -1,0 +1,82 @@
+import { Tokens } from "@nuk/nuk.slint";
+import { Studio } from "state.slint";
+
+// The drawing on its ground. The wheel goes nearer and further; what is larger than the stage is dragged.
+export component Stage inherits Rectangle {
+    property <length> drawn-width: Studio.drawing.width * Studio.scale * 1phx;
+    property <length> drawn-height: Studio.drawing.height * Studio.scale * 1phx;
+    property <int> pixels-wide: floor(root.width / 1phx);
+    property <int> pixels-high: floor(root.height / 1phx);
+    property <bool> larger: root.drawn-width > root.width || root.drawn-height > root.height;
+
+    // On a whole pixel, or the characters blur.
+    pure function place(room: length, size: length, centre: float) -> length {
+        round((size <= room ? (room - size) / 2 : max(room - size, min(0px, room / 2 - centre * size))) / 1phx) * 1phx
+    }
+    // Where the middle can be without a gap at a side.
+    pure function middle(room: length, size: length, centre: float) -> float {
+        size <= room ? 0.5 : max(room / 2 / size, min(1 - room / 2 / size, centre))
+    }
+    function tell-size() {
+        if (root.pixels-wide > 0 && root.pixels-high > 0) {
+            Studio.stage-width = root.pixels-wide;
+            Studio.stage-height = root.pixels-high;
+            Studio.edited();
+        }
+    }
+
+    init => { root.tell-size(); }
+    changed pixels-wide => { root.tell-size(); }
+    changed pixels-high => { root.tell-size(); }
+
+    border-radius: Tokens.radius-sheet;
+    background: Studio.ground;
+    clip: true;
+    accessible-role: image;
+    accessible-label: Studio.name + ", " + Studio.line;
+
+    Image {
+        x: root.place(root.width, root.drawn-width, Studio.centre-x);
+        y: root.place(root.height, root.drawn-height, Studio.centre-y);
+        width: root.drawn-width;
+        height: root.drawn-height;
+        source: Studio.drawing;
+        image-rendering: Studio.scale < 1 ? smooth : pixelated;
+    }
+
+    TouchArea {
+        property <float> from-x;
+        property <float> from-y;
+        // A touchpad sends many small turns.
+        property <length> turned;
+
+        mouse-cursor: !root.larger ? default : self.pressed ? grabbing : grab;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.from-x = root.middle(root.width, root.drawn-width, Studio.centre-x);
+                self.from-y = root.middle(root.height, root.drawn-height, Studio.centre-y);
+            }
+        }
+        moved => {
+            if (self.pressed && root.larger) {
+                Studio.centre-x = root.middle(root.width, root.drawn-width, self.from-x - (self.mouse-x - self.pressed-x) / root.drawn-width);
+                Studio.centre-y = root.middle(root.height, root.drawn-height, self.from-y - (self.mouse-y - self.pressed-y) / root.drawn-height);
+            }
+        }
+        scroll-event(event) => {
+            self.turned += event.delta-y;
+            if (abs(self.turned) >= 50px) {
+                Studio.zoom(self.turned > 0px ? 1 : -1, self.mouse-x / 1phx, self.mouse-y / 1phx);
+                self.turned = 0px;
+            }
+            return accept;
+        }
+    }
+
+    // A dark ground on the dark page.
+    Rectangle {
+        border-radius: Tokens.radius-sheet;
+        border-width: 1px;
+        border-color: Tokens.edge;
+    }
+}

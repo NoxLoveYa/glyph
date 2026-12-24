@@ -1,0 +1,134 @@
+//! Debug builds only: photographs the window from inside, with no input and no desktop in the picture.
+//!
+//! `GLYPH_SHOTS` is a file with a step on each line: `open <file>`, `set <setting> <value>`, `font <name>`,
+//! `size <width> <height>`, `max`, `dark` or `light`, `zoom <steps> <x> <y>`, `key <letter>`, `export <file>`,
+//! `click <x> <y>`, `drag <x> <y> <x> <y>`, `wheel <x> <y> <pixels>`, `type <text>`, `wait <milliseconds>`, `shot <file>`.
+//! The app closes after the last.
+
+use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
+
+use engine::{Frame, media::write_png};
+use slint::{
+    Color, ComponentHandle, LogicalPosition, LogicalSize, SharedString,
+    platform::{PointerEventButton, WindowEvent},
+};
+
+use crate::{App, MainWindow, Studio};
+
+pub fn start(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>) {
+    let Some(script) = std::env::var_os("GLYPH_SHOTS") else { return };
+    let script = std::fs::read_to_string(script).expect("a script");
+    let steps = script.lines().map(str::to_owned).filter(|l| !l.is_empty()).collect();
+    // Beside every screen, so it is in nobody's way.
+    window.window().set_position(LogicalPosition::new(-4000.0, 100.0));
+    next(window.as_weak(), kit.clone(), app.clone(), steps);
+}
+
+fn next(window: slint::Weak<MainWindow>, kit: nuk::Kit, app: Arc<App>, mut steps: VecDeque<String>) {
+    let step = steps.pop_front();
+    let wait = step.as_deref().and_then(|s| s.strip_prefix("wait ")).map_or(0, |ms| ms.parse().expect("a number"));
+    slint::Timer::single_shot(Duration::from_millis(wait), move || {
+        let Some(open) = window.upgrade() else { return };
+        let Some(step) = step else {
+            slint::quit_event_loop().expect("the event loop runs");
+            return;
+        };
+        run(&open, &kit, &app, &step);
+        next(window, kit, app, steps);
+    });
+}
+
+fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
+    let studio = window.global::<Studio>();
+    let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
+    let words: Vec<&str> = rest.split(' ').collect();
+    let number = |i: usize| words[i].parse::<f32>().expect("a number");
+    match verb {
+        "open" => app.open(rest.into()),
+        "font" => {
+            let row = studio.get_fonts();
+            let row = slint::Model::iter(&row).position(|row| row.text == rest).expect("a font");
+            app.pick_font(row);
+        }
+        "size" => window.window().set_size(LogicalSize::new(number(0), number(1))),
+        "max" => window.window().set_maximized(true),
+        "dark" => kit.set_theme(nuk::Theme::Dark),
+        "light" => kit.set_theme(nuk::Theme::Light),
+        "zoom" => app.zoom(number(0) as i32, number(1), number(2)),
+        "key" => {
+            let text: SharedString = rest.into();
+            let control: SharedString = slint::platform::Key::Control.into();
+            let window = window.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: control.clone() });
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+            window.dispatch_event(WindowEvent::KeyReleased { text: control });
+        }
+        "click" => {
+            let position = LogicalPosition::new(number(0), number(1));
+            let button = PointerEventButton::Left;
+            window.window().dispatch_event(WindowEvent::PointerMoved { position });
+            window.window().dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.window().dispatch_event(WindowEvent::PointerReleased { position, button });
+        }
+        "drag" => {
+            let button = PointerEventButton::Left;
+            let at = |part: f32| {
+                let on = |from: usize| number(from) + (number(from + 2) - number(from)) * part;
+                LogicalPosition::new(on(0), on(1))
+            };
+            window.window().dispatch_event(WindowEvent::PointerMoved { position: at(0.0) });
+            window.window().dispatch_event(WindowEvent::PointerPressed { position: at(0.0), button });
+            for i in 1..=100 {
+                window.window().dispatch_event(WindowEvent::PointerMoved { position: at(i as f32 / 100.0) });
+            }
+            window.window().dispatch_event(WindowEvent::PointerReleased { position: at(1.0), button });
+        }
+        "wheel" => window.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(number(0), number(1)),
+            delta_x: 0.0,
+            delta_y: number(2),
+        }),
+        "type" => {
+            for c in rest.chars() {
+                window.window().dispatch_event(WindowEvent::KeyPressed { text: c.into() });
+                window.window().dispatch_event(WindowEvent::KeyReleased { text: c.into() });
+            }
+        }
+        "export" => app.export(rest.into()),
+        "set" => {
+            let colour = || {
+                let v = u32::from_str_radix(words[1], 16).expect("a colour");
+                Color::from_argb_encoded(0xff00_0000 | v)
+            };
+            match words[0] {
+                "style" => studio.set_style(number(1) as i32),
+                "columns" => {
+                    studio.set_columns(number(1));
+                    studio.set_columns_chosen(true);
+                }
+                "characters" => studio.set_characters(number(1) as i32),
+                "own" => studio.set_own(words[1].into()),
+                "line-height" => studio.set_line_height(number(1)),
+                "exposure" => studio.set_exposure(number(1)),
+                "contrast" => studio.set_contrast(number(1)),
+                "gamma" => studio.set_gamma(number(1)),
+                "invert" => studio.set_invert(number(1) > 0.0),
+                "one-colour" => studio.set_one_colour(number(1) > 0.0),
+                "original" => studio.set_original(number(1) > 0.0),
+                "close-up" => studio.set_close_up(number(1) > 0.0),
+                "ink" => studio.set_ink(colour()),
+                "ground" => studio.set_ground(colour()),
+                other => panic!("no setting {other}"),
+            }
+            app.edited();
+        }
+        "shot" => {
+            let picture = window.window().take_snapshot().expect("a snapshot");
+            let frame = Frame { width: picture.width(), height: picture.height(), rgba: picture.as_bytes().to_vec() };
+            write_png(Path::new(rest), &frame).expect("a file");
+        }
+        "wait" => {}
+        other => panic!("no step {other}"),
+    }
+}

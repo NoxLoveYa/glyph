@@ -7,7 +7,9 @@ publish.workspace = true
 [dependencies]
 engine = { path = "../engine" }
 nuk = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.3.0" }
-slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg-wgpu", "unstable-wgpu-30"] }
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg-wgpu", "unstable-wgpu-30", "raw-window-handle-06"] }
+rfd = { version = "0.18", default-features = false }
+arboard = { version = "3.7", default-features = false }
 
 [build-dependencies]
 nuk-build = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.3.0" }

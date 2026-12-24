@@ -1,9 +1,27 @@
 import { AppWindow, Bar, Frame, Shell, Tokens } from "@nuk/nuk.slint";
+import { Studio } from "state.slint";
+import { EmptyScreen, StudioScreen } from "studio.slint";
 
-export { Frame, Shell, Tokens }
+export { Frame, Shell, Studio, Tokens }
 
 export component MainWindow inherits AppWindow {
     title: "Glyph";
 
     Bar { name: "Glyph"; places: ["Studio"]; current: 0; }
+
+    // A text field keeps its Ctrl+C.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.repeat) {
+                if (event.text == "o" || event.text == "\u{f}") { Studio.pick-file(); return accept; }
+                if ((event.text == "c" || event.text == "\u{3}") && Studio.open) { Studio.copy-text(); return accept; }
+            }
+            return reject;
+        }
+
+        if !Studio.open: EmptyScreen { }
+        if Studio.open: StudioScreen { }
+    }
 }

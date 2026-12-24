@@ -59,29 +59,17 @@ impl Settings {
 
 fn linear(v: u8) -> f32 {
     let v = f32::from(v) / 255.0;
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        ((v + 0.055) / 1.055).powf(2.4)
-    }
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
 fn bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_le_bytes).collect()
 }
 
-fn texture(
-    device: &wgpu::Device,
-    (width, height): (u32, u32),
-    format: wgpu::TextureFormat,
-) -> wgpu::Texture {
+fn texture(device: &wgpu::Device, (width, height): (u32, u32), format: wgpu::TextureFormat) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: None,
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -196,16 +184,8 @@ impl Renderer {
         while size.0.min(size.1) > 1 {
             size = (size.0 / 2, size.1 / 2);
             let half = texture(&self.device, size, LIGHT);
-            let settings = Settings::default()
-                .size(size)
-                .straight(self.picture.len() == 1);
-            self.pass(
-                &self.average,
-                settings,
-                &self.picture[self.picture.len() - 1],
-                None,
-                &half,
-            );
+            let settings = Settings::default().size(size).straight(self.picture.len() == 1);
+            self.pass(&self.average, settings, &self.picture[self.picture.len() - 1], None, &half);
             self.picture.push(view(&half));
         }
     }
@@ -249,12 +229,8 @@ impl Renderer {
     pub fn draw(&mut self, look: &Look, grid: Grid) -> wgpu::Texture {
         let limit = self.device.limits().max_texture_dimension_2d;
         let cells = (
-            grid.columns
-                .min(limit / grid.cell_width)
-                .min(limit / PER_CELL.0),
-            grid.rows
-                .min(limit / grid.cell_height)
-                .min(limit / PER_CELL.1),
+            grid.columns.min(limit / grid.cell_width).min(limit / PER_CELL.0),
+            grid.rows.min(limit / grid.cell_height).min(limit / PER_CELL.1),
         );
         let fine = (cells.0 * PER_CELL.0, cells.1 * PER_CELL.1);
         let settings = self.settings(look, grid);
@@ -262,35 +238,15 @@ impl Renderer {
         let samples = texture(&self.device, fine, LIGHT);
         let (level, shrink) = self.level(fine, settings);
         self.pass(&self.average, shrink, level, None, &samples);
-        let edges = texture(
-            &self.device,
-            if look.style == Style::Edges {
-                fine
-            } else {
-                (1, 1)
-            },
-            LIGHT,
-        );
+        let edges = texture(&self.device, if look.style == Style::Edges { fine } else { (1, 1) }, LIGHT);
         if look.style == Style::Edges {
             self.pass(&self.gradient, settings, &view(&samples), None, &edges);
         }
         self.cells = texture(&self.device, cells, COLOUR);
-        self.pass(
-            &self.choose,
-            settings,
-            &view(&samples),
-            Some(&view(&edges)),
-            &self.cells,
-        );
+        self.pass(&self.choose, settings, &view(&samples), Some(&view(&edges)), &self.cells);
         let size = (cells.0 * grid.cell_width, cells.1 * grid.cell_height);
         self.drawing = texture(&self.device, size, COLOUR);
-        self.pass(
-            &self.paint,
-            settings,
-            &view(&self.cells),
-            None,
-            &self.drawing,
-        );
+        self.pass(&self.paint, settings, &view(&self.cells), None, &self.drawing);
         self.drawing.clone()
     }
 
@@ -306,22 +262,15 @@ impl Renderer {
 
     /// The last drawing. Waits for the GPU.
     pub fn read(&self) -> Frame {
-        Frame {
-            width: self.drawing.width(),
-            height: self.drawing.height(),
-            rgba: self.download(&self.drawing),
-        }
+        Frame { width: self.drawing.width(), height: self.drawing.height(), rgba: self.download(&self.drawing) }
     }
 
     /// The last drawing as lines of characters. Waits for the GPU.
     pub fn text(&self) -> String {
         let cells = self.download(&self.cells);
         let lines = cells.chunks_exact(self.cells.width() as usize * 4);
-        let lines = lines.map(|line| -> String {
-            line.chunks_exact(4)
-                .map(|cell| self.characters[usize::from(cell[3])])
-                .collect()
-        });
+        let lines = lines
+            .map(|line| -> String { line.chunks_exact(4).map(|cell| self.characters[usize::from(cell[3])]).collect() });
         lines.collect::<Vec<_>>().join("\n")
     }
 
@@ -330,12 +279,7 @@ impl Renderer {
             Ink::One(colour) => (colour.map(linear), 1.0),
             Ink::Picture => ([0.0; 3], 0.0),
         };
-        let place = |c| {
-            self.characters
-                .iter()
-                .position(|&other| other == c)
-                .map_or(-1.0, |i| i as f32)
-        };
+        let place = |c| self.characters.iter().position(|&other| other == c).map_or(-1.0, |i| i as f32);
         Settings([
             grid.columns as f32,
             grid.rows as f32,
@@ -378,10 +322,7 @@ impl Renderer {
         let whole = self.picture[0].texture();
         let part = (whole.width() / size.0).min(whole.height() / size.1);
         let level = (part.max(2).ilog2() as usize - 1).min(self.picture.len() - 1);
-        (
-            &self.picture[level],
-            settings.size(size).straight(level == 0),
-        )
+        (&self.picture[level], settings.size(size).straight(level == 0))
     }
 
     fn pass(
@@ -392,13 +333,11 @@ impl Renderer {
         second: Option<&wgpu::TextureView>,
         target: &wgpu::Texture,
     ) {
-        let settings = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: &bytes(settings.0),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+        let settings = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: &bytes(settings.0),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
         let resources = [
             settings.as_entire_binding(),
             self.glyphs.as_entire_binding(),
@@ -406,10 +345,8 @@ impl Renderer {
             wgpu::BindingResource::TextureView(second.unwrap_or(first)),
             wgpu::BindingResource::TextureView(&self.atlas),
         ];
-        let entries: Vec<_> = (0..)
-            .zip(resources)
-            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
-            .collect();
+        let entries: Vec<_> =
+            (0..).zip(resources).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect();
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layout,
@@ -460,24 +397,16 @@ impl Renderer {
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: None,
-                },
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: None },
             },
             texture.size(),
         );
         self.queue.submit([encoder.finish()]);
         buffer.map_async(wgpu::MapMode::Read, .., |_| {});
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("the GPU is gone");
+        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU is gone");
         let mapped = buffer.get_mapped_range(..).expect("mapped just now");
         let rows = mapped.chunks_exact(padded as usize);
-        rows.flat_map(|line| &line[..row as usize])
-            .copied()
-            .collect()
+        rows.flat_map(|line| &line[..row as usize]).copied().collect()
     }
 }
 
@@ -493,10 +422,7 @@ mod tests {
     fn now<T>(future: impl Future<Output = T>) -> T {
         let mut future = pin!(future);
         loop {
-            if let Poll::Ready(value) = future
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-            {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
                 return value;
             }
         }
@@ -504,11 +430,9 @@ mod tests {
 
     /// On a device as weak as the one the window gives, with an atlas whose characters are blocks of ink.
     fn renderer(characters: &str) -> Renderer {
-        let adapter = now(wgpu::Instance::default().request_adapter(&Default::default()))
-            .expect("a graphics card");
+        let adapter = now(wgpu::Instance::default().request_adapter(&Default::default())).expect("a graphics card");
         let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits::downlevel_webgl2_defaults()
-                .using_resolution(adapter.limits()),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
         .expect("a device");
@@ -519,10 +443,7 @@ mod tests {
         renderer.set_atlas(&Atlas {
             cell: (4, 8),
             shape: ink.iter().map(|&ink| [ink; 6]).collect(),
-            pixels: ink
-                .iter()
-                .flat_map(|ink| [(ink * 255.0) as u8; 32])
-                .collect(),
+            pixels: ink.iter().flat_map(|ink| [(ink * 255.0) as u8; 32]).collect(),
             characters,
             ink,
         });
@@ -534,28 +455,15 @@ mod tests {
             let v = grey(i % width, i / width);
             [v, v, v, 255]
         });
-        Frame {
-            width,
-            height,
-            rgba: pixels.collect(),
-        }
+        Frame { width, height, rgba: pixels.collect() }
     }
 
     fn look(style: Style) -> Look {
-        Look {
-            style,
-            ground: [0; 3],
-            ..Look::default()
-        }
+        Look { style, ground: [0; 3], ..Look::default() }
     }
 
     fn grid(columns: u32, rows: u32) -> Grid {
-        Grid {
-            columns,
-            rows,
-            cell_width: 4,
-            cell_height: 8,
-        }
+        Grid { columns, rows, cell_width: 4, cell_height: 8 }
     }
 
     #[test]
