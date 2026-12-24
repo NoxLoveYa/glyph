@@ -2,7 +2,8 @@
 # Cross-compiles the ffmpeg.exe that Glyph ships (Windows x64, static, GPL-3.0) from the pinned sources in
 # versions.env, and packs exactly those sources with the licence texts of everything linked in.
 #
-#   bash ci/ffmpeg/build.sh        on Ubuntu 24.04 with the packages of APT_PACKAGES
+#   bash ci/ffmpeg/build.sh --download     on Ubuntu 24.04 with the packages of APT_PACKAGES
+#   bash build-scripts/build.sh            in the unpacked sources archive: builds the sources beside it
 #
 # Writes to $OUT (default ./ffmpeg-out, empty or not there yet): ffmpeg.exe, ffmpeg-sources-<version>.tar.xz,
 # BUILD-INFO.txt, licenses/.
@@ -23,6 +24,8 @@ export SOURCE_DATE_EPOCH TZ=UTC LC_ALL=C
 
 die() { echo "error: $*" >&2; exit 1; }
 step() { echo; echo "=== $*"; }
+
+case "$*" in '' | --download) ;; *) die "usage: build.sh [--download]" ;; esac
 
 # Nothing in OUT is removed: it could be anything of anyone's.
 [ ! -e "$OUT" ] || [ -z "$(ls -A "$OUT")" ] || die "$OUT is not empty"
@@ -60,8 +63,9 @@ DAV1D_DIR=dav1d-$DAV1D_VERSION
 ZLIB_DIR=zlib-$ZLIB_VERSION
 SOURCES=("$FFMPEG_DIR" "$X264_DIR" "$DAV1D_DIR" "$ZLIB_DIR")
 # In the sources archive they lie beside this script's folder, and those are built: the archive is for whoever wants to
-# change them. The repository has none there, so they are downloaded and checked.
-if [ -d "$HERE/../sources" ]; then
+# change them. --download, which the workflow gives, never looks at a folder: what ships is built only from downloads
+# that are checked, whatever lies beside this script's folder.
+if [ "$*" != --download ] && [ -d "$HERE/../sources" ]; then
     step "Take the sources of the archive"
     for d in "${SOURCES[@]}"; do cp -a "$HERE/../sources/$d" "$STAGE/$d"; done
 else

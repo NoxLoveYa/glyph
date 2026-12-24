@@ -41,6 +41,6 @@ All are under the SIL Open Font License 1.1. Their texts are below.
 
 ## Rust libraries
 
-The libraries that are in `glyph.exe` and in the setup, grouped by the licence texts their own packages carry. Where a
-library offers several licences, the one in the heading is taken. The source of each version is at
-https://crates.io/crates/NAME/VERSION.
+The libraries that are in `glyph.exe` and in the setup, grouped by their licence texts, as their packages or, where
+those carry none, their source repositories have them. Where a library offers several licences, the one in the heading
+is taken. The source of each version is at https://crates.io/crates/NAME/VERSION.
