@@ -167,6 +167,9 @@ pub fn save(tools: &Tools, order: &Order, job: &Job, tell: &(impl Fn(Progress) +
         reading.join().expect("the reading goes on")?;
         drawing.map(|()| movie)
     })?;
+    if job.cancelled.load(Ordering::SeqCst) {
+        return Ok(Saved::Cancelled);
+    }
     tell(Progress::Finishing);
     movie.finish()
 }
@@ -260,4 +263,81 @@ fn laid(frame: Frame, (width, height): (u32, u32), [r, g, b]: [u8; 3]) -> Frame 
 pub fn free(folder: &Path, stem: &str, end: &str) -> String {
     let name = |n: u32| if n == 1 { format!("{stem}.{end}") } else { format!("{stem} {n}.{end}") };
     (1..).map(name).find(|name| !folder.join(name).exists()).expect("numbers don't end")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        pin::pin,
+        process::Command,
+        task::{Context, Poll, Waker},
+    };
+
+    use engine::media::{Media, probe};
+
+    use super::*;
+
+    fn now<T>(future: impl Future<Output = T>) -> T {
+        let mut future = pin!(future);
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                return value;
+            }
+        }
+    }
+
+    #[test]
+    fn uneven_frames_become_a_constant_rate() {
+        let mut pace = Pace { rate: 10.0, start: 5.0, written: 0 };
+        // Two at once, a long wait, then steady ones.
+        let times: Vec<_> = [5.01, 5.1, 5.6, 5.7, 5.8].map(|until| pace.times(until)).into();
+        assert_eq!(times, [0, 1, 5, 1, 1]);
+        assert_eq!(pace.written, 8, "0.8 seconds");
+    }
+
+    // The only test here with a graphics device: two made side by side can hang.
+    #[test]
+    fn a_marked_second_is_saved_with_its_sound_and_a_cancel_leaves_nothing() {
+        let folder = std::env::temp_dir().join(format!("glyph-save-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("source.mp4");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=3"])
+            .args(["-f", "lavfi", "-i", "sine=d=3", "-pix_fmt", "yuv420p"])
+            .arg(&source)
+            .status();
+        assert!(made.unwrap().success());
+        let clip = |path: &Path| match probe(path).unwrap() {
+            Media::Video(clip) => clip,
+            Media::Picture => panic!("a video"),
+        };
+
+        let adapter = now(wgpu::Instance::default().request_adapter(&Default::default())).expect("a graphics card");
+        let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .unwrap();
+        let tools = Tools { device, queue, fonts: Arc::new(Fonts::load()) };
+        let order = Order { source: source.clone(), clip: clip(&source), part: (1.0, 2.0), most: 1280 };
+
+        let job = Job::new(folder.join("saved.mp4"), false);
+        assert_eq!(save(&tools, &order, &job, &|_| {}).unwrap(), Saved::Whole);
+        let saved = clip(&job.path);
+        assert!((saved.duration.unwrap() - 1.0).abs() < 0.1, "{:?}", saved.duration);
+        assert!(saved.sound);
+        assert_eq!(saved.rate, (30, 1));
+
+        for end in ["mp4", "gif"] {
+            let job = Job::new(folder.join(format!("cancelled.{end}")), false);
+            let cancel = |now| {
+                if let Progress::Finishing = now {
+                    job.cancel();
+                }
+            };
+            assert_eq!(save(&tools, &order, &job, &cancel).unwrap(), Saved::Cancelled);
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "the source and what was saved");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

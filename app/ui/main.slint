@@ -35,6 +35,8 @@ export component MainWindow inherits AppWindow {
             if (event.text == Key.RightArrow) { Studio.step(1, event.modifiers.shift); return accept; }
             if (event.text == Key.Home) { Studio.seek(0, false); return accept; }
             if (event.text == Key.End) {
+                // There is nothing left to play.
+                if (Studio.playing) { Studio.toggle-playing(); }
                 if (Studio.length > 0) { Studio.seek(Studio.length, false); }
                 return accept;
             }

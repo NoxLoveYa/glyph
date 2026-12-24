@@ -145,11 +145,7 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
             Ok(first) => first,
             Err(TryRecvError::Disconnected) => return,
             Err(TryRecvError::Empty) => {
-                // One card at a time, so that the drawing never waits for more than one.
-                if let Some(look) = worker.undrawn.pop() {
-                    if let Some(card) = worker.draw_card(&look) {
-                        tell(Event::Card(look, card));
-                    }
+                if worker.next_card(&tell) {
                     continue;
                 }
                 match commands.recv() {
@@ -185,6 +181,8 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                         worker.next = !moment.fresh;
                         worker.set_picture();
                         stale = true;
+                        // Or frames that come quicker than they are turned would keep it from ever drawing.
+                        break;
                     }
                 }
                 Command::View(view) => {
@@ -269,6 +267,8 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                 Some(Err(e)) => tell(Event::NotShown(e)),
                 None => {}
             }
+            // Or they would wait as long as a video plays on a slow graphics card.
+            worker.next_card(&tell);
         }
     }
 }
@@ -338,6 +338,15 @@ impl Worker {
         let (Some(opened), Some(gpu)) = (&self.opened, &mut self.gpu) else { return };
         gpu.cards.set_picture(&turned(&smaller(&opened.frame, MOST_ON_CARDS), self.turn));
         self.undrawn = self.looks.iter().rev().cloned().collect();
+    }
+
+    /// Draws one card, if one is to be drawn: only one, so that the drawing never waits for more.
+    fn next_card(&mut self, tell: &impl Fn(Event)) -> bool {
+        let Some(look) = self.undrawn.pop() else { return false };
+        if let Some(card) = self.draw_card(&look) {
+            tell(Event::Card(look, card));
+        }
+        true
     }
 
     /// What a job draws with, which is told how.

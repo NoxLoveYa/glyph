@@ -19,6 +19,8 @@ const STALE: Duration = Duration::from_millis(100);
 const AHEAD: f64 = 1.5;
 /// Frames that are read through sooner than the file is opened again.
 const NEAR: f64 = 8.0;
+/// So much longer than its pictures the sound of a file may be.
+const TAIL: f64 = 2.0;
 
 /// The second that is due.
 #[derive(Default)]
@@ -354,7 +356,21 @@ impl Reel {
         }
         self.video = Some(video);
         self.ended = false;
-        self.read()
+        if self.read()? {
+            return Ok(true);
+        }
+        let last = self.clip.duration.unwrap_or(0.0);
+        if to < last - TAIL || last <= TAIL || self.video.as_ref().is_none_or(|video| video.canceller().cancelled()) {
+            return Ok(false);
+        }
+        // The sound goes on after the pictures: the last of them is on show.
+        self.video = Some(Video::open(&self.clip, last - TAIL, most)?);
+        let mut any = false;
+        while self.read()? {
+            any = true;
+        }
+        self.ended = any;
+        Ok(any)
     }
 }
 
