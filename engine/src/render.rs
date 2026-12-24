@@ -228,10 +228,8 @@ impl Renderer {
     /// The atlas must be of the same cells as `grid`. What is larger than a texture may be is cut off.
     pub fn draw(&mut self, look: &Look, grid: Grid) -> wgpu::Texture {
         let limit = self.device.limits().max_texture_dimension_2d;
-        let cells = (
-            grid.columns.min(limit / grid.cell_width).min(limit / PER_CELL.0),
-            grid.rows.min(limit / grid.cell_height).min(limit / PER_CELL.1),
-        );
+        // Not by the cells' pixels: those cut the drawing below, and must not change which characters it has.
+        let cells = (grid.columns.min(limit / PER_CELL.0), grid.rows.min(limit / PER_CELL.1));
         let fine = (cells.0 * PER_CELL.0, cells.1 * PER_CELL.1);
         let settings = self.settings(look, grid);
 
@@ -244,7 +242,7 @@ impl Renderer {
         }
         self.cells = texture(&self.device, cells, COLOUR);
         self.pass(&self.choose, settings, &view(&samples), Some(&view(&edges)), &self.cells);
-        let size = (cells.0 * grid.cell_width, cells.1 * grid.cell_height);
+        let size = ((cells.0 * grid.cell_width).min(limit), (cells.1 * grid.cell_height).min(limit));
         self.drawing = texture(&self.device, size, COLOUR);
         self.pass(&self.paint, settings, &view(&self.cells), None, &self.drawing);
         self.drawing.clone()
@@ -311,7 +309,7 @@ impl Renderer {
             place('-'),
             place('\\'),
             place('_'),
-            0.0,
+            grid.aspect,
             0.0,
             0.0,
         ])
@@ -419,6 +417,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::{font::Fonts, look::Font};
 
     fn now<T>(future: impl Future<Output = T>) -> T {
         let mut future = pin!(future);
@@ -464,7 +463,17 @@ mod tests {
     }
 
     fn grid(columns: u32, rows: u32) -> Grid {
-        Grid { columns, rows, cell_width: 4, cell_height: 8 }
+        Grid { columns, rows, cell_width: 4, cell_height: 8, aspect: 2.0 }
+    }
+
+    #[test]
+    fn a_drawing_too_tall_for_a_texture_loses_pixels_not_rows() {
+        let mut renderer = renderer(" @");
+        renderer.set_picture(&picture(4, 4, |_, _| 255));
+        let limit = renderer.device.limits().max_texture_dimension_2d;
+        let tall = Grid { cell_height: limit / 50, ..grid(4, 100) };
+        let drawing = renderer.draw(&look(Style::Shading), tall);
+        assert_eq!((renderer.text().lines().count(), drawing.height()), (100, limit));
     }
 
     #[test]
@@ -522,6 +531,40 @@ mod tests {
         look.ink = Ink::One([10, 200, 90]);
         renderer.draw(&look, grid(2, 1));
         assert_eq!(renderer.read().rgba[..4], [10, 200, 90, 255]);
+    }
+
+    #[test]
+    fn the_characters_do_not_depend_on_the_size_of_a_cell() {
+        let mut renderer = renderer(" ");
+        // Light from left to right, a circle and diagonal lines.
+        let drawn = picture(400, 300, |x, y| {
+            let (dx, dy) = (x as f32 - 130.0, y as f32 - 150.0);
+            if (dx * dx + dy * dy).sqrt() < 90.0 {
+                255
+            } else if x > 220 && ((x + y) % 60 < 9 || (x + 300 - y) % 90 < 5) {
+                0
+            } else {
+                (x * 255 / 399) as u8
+            }
+        });
+        renderer.set_picture(&drawn);
+        let fonts = Fonts::load();
+        for name in ["JetBrains Mono", "VT323"] {
+            for line_height in [1.0, 1.15] {
+                for style in [Style::Shading, Style::Shape, Style::Edges] {
+                    let look = Look { font: Font::Named(name.into()), line_height, ..look(style) };
+                    let aspect = fonts.aspect(&look.font, line_height).unwrap();
+                    let texts = [5, 7, 12, 24].map(|cell| {
+                        let grid = Grid::new((400, 300), 80, aspect, 80 * cell);
+                        let cell = (grid.cell_width, grid.cell_height);
+                        renderer.set_atlas(&fonts.atlas(&look, cell).unwrap());
+                        renderer.draw(&look, grid);
+                        renderer.text()
+                    });
+                    assert!(texts.iter().all(|text| *text == texts[0]), "{name} {line_height} {style:?}");
+                }
+            }
+        }
     }
 
     #[test]

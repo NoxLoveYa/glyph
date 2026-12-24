@@ -132,7 +132,7 @@ struct Worker {
     picture: Option<Frame>,
     view: Option<View>,
     /// What the renderer's atlas is of.
-    atlas: Option<(Font, String, (u32, u32))>,
+    atlas: Option<(Font, String, f32, (u32, u32))>,
     /// The last height of a cell by its width, and what it is of.
     aspect: Option<(Font, f32, f32)>,
 }
@@ -218,9 +218,10 @@ impl Worker {
 
     fn draw(&mut self, look: &Look, grid: Grid) -> Option<Result<wgpu::Texture, Error>> {
         let (_, renderer) = self.gpu.as_mut()?;
-        let wanted = (look.font.clone(), look.characters.clone(), (grid.cell_width, grid.cell_height));
+        let cell = (grid.cell_width, grid.cell_height);
+        let wanted = (look.font.clone(), look.characters.clone(), look.line_height, cell);
         if self.atlas.as_ref() != Some(&wanted) {
-            match self.fonts.atlas(&wanted.0, &wanted.1, wanted.2) {
+            match self.fonts.atlas(look, cell) {
                 Ok(atlas) => renderer.set_atlas(&atlas),
                 Err(e) => return Some(Err(e)),
             }

@@ -20,6 +20,8 @@ struct Settings {
     // The places of | / - \ _ in the atlas, or -1.
     lines: vec4f,
     under: f32,
+    // The height of a cell by its width; `cell` is in whole pixels, only for `paint`.
+    aspect: f32,
 }
 
 @group(0) @binding(0) var<uniform> look: Settings;
@@ -94,7 +96,7 @@ fn tone(y: f32) -> f32 {
 // Which way it gets lighter, and how clearly there is an edge: Sobel's direction with Gaussian weights, and a
 // difference of Gaussians.
 @fragment fn gradient(@builtin(position) p: vec4f) -> @location(0) vec4f {
-    let step = look.cell / vec2f(PER_CELL);
+    let step = vec2f(1.0, look.aspect) / vec2f(PER_CELL);
     let unit = min(step.x, step.y);
     var narrow = vec2f(0.0);
     var wide = vec2f(0.0);
@@ -115,7 +117,7 @@ fn tone(y: f32) -> f32 {
 
 // The line that fits the edge through the cell, or -1.
 fn line(cell: vec2i) -> i32 {
-    let step = look.cell / vec2f(PER_CELL);
+    let step = vec2f(1.0, look.aspect) / vec2f(PER_CELL);
     var votes = vec4f(0.0);
     var height = 0.0;
     for (var y = 0; y < PER_CELL.y; y++) {
@@ -135,7 +137,7 @@ fn line(cell: vec2i) -> i32 {
             // 0 is level, 90 upright; the picture's y goes down.
             let angle = degrees(atan2(across.x, across.y));
             let up = (angle + 360.0) % 180.0;
-            let slant = degrees(atan2(look.cell.y, look.cell.x));
+            let slant = degrees(atan2(look.aspect, 1.0));
             let low = slant * 0.45;
             let high = (slant + 90.0) * 0.5;
             if (up < low || up > 180.0 - low) {

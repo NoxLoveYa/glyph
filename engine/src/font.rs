@@ -10,7 +10,7 @@ use swash::zeno::{Mask, Origin};
 use swash::{FontRef, NormalizedCoord};
 
 use crate::Error;
-use crate::look::Font;
+use crate::look::{Font, Look};
 
 const BUNDLED: [(&str, &[u8]); 5] = [
     ("JetBrains Mono", include_bytes!("../fonts/JetBrainsMono.ttf")),
@@ -24,13 +24,15 @@ const REGULAR: (&str, f32) = ("wght", 400.0);
 const MOST_CHARACTERS: usize = 256;
 const MOST_FONT_BYTES: u64 = 256 << 20;
 const MOST_ATLAS_BYTES: u64 = 256 << 20;
+/// Pixels across of the cell the characters are measured in.
+const MEASURED_WIDTH: u32 = 32;
 
 const BAD_FONT: &str = "Glyph can't read this font. Choose another one.";
 const NO_FONT: &str = "Glyph can't find this font. Choose another one.";
 const NO_CHARACTERS: &str = "This font has none of these characters. Add other characters or choose another font.";
 const TOO_LARGE: &str = "These characters are too large to draw. Use more columns or a smaller picture.";
 
-/// The characters of one font at one cell size.
+/// The characters of one font at one cell size. Which they are, their order, ink and shape are the same at every size.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Atlas {
     pub cell: (u32, u32),
@@ -73,16 +75,12 @@ impl Fonts {
 
     /// The height of a cell by its width.
     pub fn aspect(&self, font: &Font, line_height: f32) -> Result<f32, Error> {
-        let line_height = if line_height > 0.0 { line_height.min(10.0) } else { 1.0 };
-        self.with_font(font, |face| {
-            let measures = Measures::of(face)?;
-            Ok((measures.ascent + measures.descent) / measures.advance * line_height)
-        })
+        self.with_font(font, |face| Ok(Measures::of(face)?.aspect(line_height)))
     }
 
-    /// Draws those of `characters` that the font has, each in a cell of `cell` pixels.
-    pub fn atlas(&self, font: &Font, characters: &str, cell: (u32, u32)) -> Result<Atlas, Error> {
-        self.with_font(font, |face| draw(face, characters, (cell.0.max(1), cell.1.max(1))))
+    /// Draws those of the look's characters that its font has, each in a cell of `cell` pixels.
+    pub fn atlas(&self, look: &Look, cell: (u32, u32)) -> Result<Atlas, Error> {
+        self.with_font(&look.font, |face| draw(face, look, (cell.0.max(1), cell.1.max(1))))
     }
 
     /// The most regular face of an installed family.
@@ -171,13 +169,19 @@ impl Measures {
             Err(Error::new(BAD_FONT, detail))
         }
     }
+
+    /// The height of a cell by its width.
+    fn aspect(&self, line_height: f32) -> f32 {
+        let line_height = if line_height > 0.0 { line_height.min(10.0) } else { 1.0 };
+        (self.ascent + self.descent) / self.advance * line_height
+    }
 }
 
-fn draw(face: FontRef, characters: &str, cell: (u32, u32)) -> Result<Atlas, Error> {
+fn draw(face: FontRef, look: &Look, cell: (u32, u32)) -> Result<Atlas, Error> {
     let measures = Measures::of(face)?;
     let charmap = face.charmap();
     let mut wanted: Vec<char> =
-        characters.chars().filter(|&c| !c.is_control() && charmap.map(c) != 0).chain([' ']).collect();
+        look.characters.chars().filter(|&c| !c.is_control() && charmap.map(c) != 0).chain([' ']).collect();
     wanted.sort_unstable();
     wanted.dedup();
 
@@ -186,42 +190,25 @@ fn draw(face: FontRef, characters: &str, cell: (u32, u32)) -> Result<Atlas, Erro
         return Err(Error::new(TOO_LARGE, format!("cells of {}x{}", cell.0, cell.1)));
     }
 
-    // The advance of M fills the cell's width; ascent and descent sit in the middle of its height.
-    let size = cell.0 as f32 * measures.units_per_em / measures.advance;
-    let scale = size / measures.units_per_em;
-    let (width, height) = (cell.0 as f32, cell.1 as f32);
-    let baseline = ((height + (measures.ascent - measures.descent) * scale) / 2.0).round();
-    let advances = face.glyph_metrics(&measures.coords);
-
     let mut context = ScaleContext::new();
-    let mut scaler = context.builder(face).size(size).variations([REGULAR]).build();
-    // False when there is nothing to draw with: a blank glyph is as good as a missing one.
-    let mut draw_into = |c: char, pixels: &mut [u8]| {
-        pixels.fill(0);
-        let glyph = charmap.map(c);
-        let outline = scaler.scale_outline(glyph).filter(|outline| !outline.points().is_empty());
-        if let (false, Some(outline)) = (c == ' ', &outline) {
-            let left = (width - advances.advance_width(glyph) * scale) / 2.0;
-            let mut mask = Mask::new(outline.path());
-            mask.origin(Origin::BottomLeft).size(cell.0, cell.1).offset((left, height - baseline));
-            mask.render_into(pixels, None);
-        }
-        c == ' ' || outline.is_some()
-    };
-
-    let mut buffer = vec![0; area as usize];
+    // Measured in a cell of its own, or the size drawn at would choose the characters.
+    let height = (MEASURED_WIDTH as f32 * measures.aspect(look.line_height)).round() as u32;
+    let measured = (MEASURED_WIDTH, height.max(1));
+    let mut buffer = vec![0; (measured.0 * measured.1) as usize];
+    let mut measure = rasterizer(&mut context, face, &measures, measured);
     let mut drawn: Vec<(u64, char, [f32; 6])> = wanted
         .into_iter()
         .filter_map(|c| {
-            if !draw_into(c, &mut buffer) {
+            if !measure(c, &mut buffer) {
                 return None;
             }
             let total = buffer.iter().map(|&v| u64::from(v)).sum();
-            Some((total, c, regions(&buffer, cell.0 as usize)))
+            Some((total, c, regions(&buffer, measured.0 as usize)))
         })
         .collect();
+    drop(measure);
     if drawn.len() < 2 {
-        return Err(Error::new(NO_CHARACTERS, format!("{characters:?}")));
+        return Err(Error::new(NO_CHARACTERS, format!("{:?}", look.characters)));
     }
     drawn.sort_by_key(|&(total, c, _)| (total, c != ' ', c));
     if drawn.len() > MOST_CHARACTERS {
@@ -230,6 +217,8 @@ fn draw(face: FontRef, characters: &str, cell: (u32, u32)) -> Result<Atlas, Erro
 
     let fullest = drawn.last().map_or(0, |d| d.0).max(1) as f32;
     let densest = drawn.iter().flat_map(|d| d.2).fold(f32::MIN_POSITIVE, f32::max);
+    let mut draw_into = rasterizer(&mut context, face, &measures, cell);
+    let mut buffer = vec![0; area as usize];
     let mut pixels = Vec::with_capacity(buffer.len() * drawn.len());
     for &(_, c, _) in &drawn {
         draw_into(c, &mut buffer);
@@ -242,6 +231,36 @@ fn draw(face: FontRef, characters: &str, cell: (u32, u32)) -> Result<Atlas, Erro
         shape: drawn.iter().map(|d| d.2.map(|v| v / densest)).collect(),
         pixels,
     })
+}
+
+/// Draws a character into a cell of `cell` pixels. False when there is nothing to draw with: a blank glyph is as good
+/// as a missing one.
+fn rasterizer<'a>(
+    context: &'a mut ScaleContext,
+    face: FontRef<'a>,
+    measures: &'a Measures,
+    cell: (u32, u32),
+) -> impl FnMut(char, &mut [u8]) -> bool + 'a {
+    // The advance of M fills the cell's width; ascent and descent sit in the middle of its height.
+    let size = cell.0 as f32 * measures.units_per_em / measures.advance;
+    let scale = size / measures.units_per_em;
+    let (width, height) = (cell.0 as f32, cell.1 as f32);
+    let baseline = ((height + (measures.ascent - measures.descent) * scale) / 2.0).round();
+    let advances = face.glyph_metrics(&measures.coords);
+    let charmap = face.charmap();
+    let mut scaler = context.builder(face).size(size).variations([REGULAR]).build();
+    move |c, pixels| {
+        pixels.fill(0);
+        let glyph = charmap.map(c);
+        let outline = scaler.scale_outline(glyph).filter(|outline| !outline.points().is_empty());
+        if let (false, Some(outline)) = (c == ' ', &outline) {
+            let left = (width - advances.advance_width(glyph) * scale) / 2.0;
+            let mut mask = Mask::new(outline.path());
+            mask.origin(Origin::BottomLeft).size(cell.0, cell.1).offset((left, height - baseline));
+            mask.render_into(pixels, None);
+        }
+        c == ' ' || outline.is_some()
+    }
 }
 
 /// The mean coverage of each sixth of a cell.
@@ -292,7 +311,11 @@ mod tests {
     }
 
     fn jetbrains(characters: &str) -> Result<Atlas, Error> {
-        bundled().atlas(&named("JetBrains Mono"), characters, (12, 26))
+        bundled().atlas(&asked(named("JetBrains Mono"), characters), (12, 26))
+    }
+
+    fn asked(font: Font, characters: &str) -> Look {
+        Look { font, characters: characters.into(), ..Look::default() }
     }
 
     #[test]
@@ -306,7 +329,7 @@ mod tests {
         assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len());
         // Windows has Consolas and Wingdings.
         assert!(!names.iter().any(|n| n == "Wingdings" || n == "Symbol"));
-        assert!(fonts.atlas(&named("Consolas"), "#", (12, 26)).is_ok());
+        assert!(fonts.atlas(&asked(named("Consolas"), "#"), (12, 26)).is_ok());
     }
 
     #[test]
@@ -341,7 +364,7 @@ mod tests {
     fn missing_doubled_and_control_characters_are_left_out() {
         assert_eq!(jetbrains("aa\n\u{a0}\u{4e00}").unwrap().characters, [' ', 'a']);
         assert_eq!(jetbrains(" \t\u{4e00}").unwrap_err().message, NO_CHARACTERS);
-        let huge = bundled().atlas(&named("VT323"), "a", (100_000, 100_000));
+        let huge = bundled().atlas(&asked(named("VT323"), "a"), (100_000, 100_000));
         assert_eq!(huge.unwrap_err().message, TOO_LARGE);
     }
 
@@ -362,7 +385,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("glyph-test-{}.ttf", std::process::id()));
         let load = |bytes: &[u8]| {
             std::fs::write(&path, bytes).unwrap();
-            bundled().atlas(&Font::File(path.clone()), "a", (12, 26))
+            bundled().atlas(&asked(Font::File(path.clone()), "a"), (12, 26))
         };
         assert_eq!(load(b"not a font").unwrap_err().message, BAD_FONT);
         // A real font, cut short.
