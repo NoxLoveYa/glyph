@@ -72,7 +72,7 @@ The mouse wheel over the drawing brings it closer. A double click sets a slider 
 ## Your files
 
 Glyph keeps your settings and saved looks in `%APPDATA%\Glyph`, also when run from the zip. Removing the installed app
-keeps that folder unless you tick the box to delete it.
+keeps that folder unless you choose **Delete my data**.
 
 Glyph does its work on your PC: your pictures, videos and camera are not uploaded anywhere, and no usage data is
 sent. Links in Glyph open in your browser. The FFmpeg that comes with it is built without any network code.
