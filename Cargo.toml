@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
 # The same wgpu as Slint's `unstable-wgpu-30`: the window shows the engine's textures.
 wgpu = "30.0.2"
 
