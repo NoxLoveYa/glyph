@@ -113,8 +113,11 @@ export global Studio {
     in-out property <int> stage-width;
     in-out property <int> stage-height;
 
-    // 0 Shape, 1 Shading, 2 Edges.
+    // 0 Shape, 1 Shading, 2 Edges, 3 Dots, 4 Blocks.
     in-out property <int> style;
+    // Dots and blocks are drawn without a font: characters, font and line height change nothing then.
+    out property <bool> letters: self.style < 3;
+    in-out property <float> dithering: 0.8;
     in-out property <float> columns: 160;
     // Set by hand, no longer as many as can be read.
     in-out property <bool> columns-chosen;
@@ -137,8 +140,15 @@ export global Studio {
     in-out property <float> contrast;
     in-out property <float> gamma: 1;
     in-out property <bool> invert;
-    in-out property <bool> one-colour;
+    // 0 the colours of the picture, 1 one colour, 2 a palette.
+    in-out property <int> ink-kind;
     in-out property <color> ink: #f6f3ee;
+    // The palette chosen last, also while another ink is in use, and whether its colours mix.
+    in property <[color]> colours;
+    in property <bool> mixed;
+    in property <string> palette;
+    in property <image> palette-strip;
+    in property <[MenuRow]> palettes;
     in-out property <color> ground: #0c0b0a;
 
     // Of a second, as long as the whole needs: "0:07.3", "0:01:05".
@@ -168,6 +178,9 @@ export global Studio {
     callback settled(string);
     // This slider is pressed. Whether it was a moment ago too.
     callback twice(string) -> bool;
+    // One of ink-kind, and one of palettes.
+    callback pick-ink(int);
+    callback pick-palette(int);
     callback undo();
     callback redo();
     callback set-full(bool);

@@ -128,13 +128,16 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - Dots and blocks are atlases like any other (`font/drawn.rs`), drawn by Glyph because most fonts lack them or leave gaps:
   the place in the atlas is the bits that are lit. Blocks have ░▒▓ after the sixteen quarters, as even greys mixed in sRGB.
   Their pattern has one sample for a dot or a quarter, made clearer against what is around it (`detail`); each dot has its
-  own hold for `draw_next`.
+  own hold for `draw_next`. In a dark plain area a dot takes more light, or the grain of a photo throws lone specks into it.
 - With the colours of the picture a dot has its colour, and a block the one that looks like the picture's over the ground.
   A colour of `Nearest` is one of the two whose mix comes nearest in Oklab, where a coarse mix counts against them; it
   holds in `draw_next` as characters do.
 - The page of `html` has dots and blocks in Cascadia Mono (in Windows 11), each a little over the next: at any zoom soft
   edges would leave lines between them. In a font without them their widths differ, and lines go ragged.
-- The controls know nothing of dithering and palettes yet: `State::look` keeps them, so that no look loses them.
+- The controls hold all of a look but its font, which is in `State::font`. Colours that are in no palette are shown as
+  "Its own colours".
+- A palette brings its ground and whether light and dark are swapped. Those from before it come back with another ink
+  (`State::other_ground`).
 - Fit shows the whole picture with the largest whole-pixel cells; if they leave more than a tenth of the stage empty, with
   cells a pixel larger, shown smaller. `Look::columns` 0 means that Glyph chooses: 40 to 200, in cells of at least 4 pixels.
   Full screen keeps the columns.

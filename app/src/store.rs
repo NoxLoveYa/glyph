@@ -60,8 +60,11 @@ pub enum Trouble {
     Shut(io::Error),
 }
 
-/// The folder for the files. Tests and photographs have one of their own.
+/// The folder for the files. Photographs have one of their own, tests none.
 pub fn folder() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     if cfg!(debug_assertions) {
         if let Some(folder) = std::env::var_os("GLYPH_FOLDER") {
             return Some(folder.into());
@@ -127,7 +130,8 @@ mod tests {
         left.settings.look = Look {
             style: Style::Edges,
             font: Font::File("C:\\fonts\\ü.ttf".into()),
-            ink: Ink::One([1, 2, 3]),
+            ink: Ink::Nearest(vec![[1, 2, 3], [250, 0, 9]]),
+            dithering: 0.35,
             gamma: 0.7,
             ..Look::default()
         };

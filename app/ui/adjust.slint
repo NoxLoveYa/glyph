@@ -1,27 +1,38 @@
 import {
-    Button, ButtonKind, Field, MenuButton, Segments, SettingRow, Side, SideGroup, Switch, TipCard, Tokens
+    Button, ButtonKind, Field, Label, MenuButton, Segments, SettingRow, Side, SideGroup, Switch, TipCard, Tokens
 } from "@nuk/nuk.slint";
-import { ColourRow, Dial, Glyphs, Name, Tool } from "parts.slint";
+import { ColourRow, Dial, Glyphs, Name, PaletteButton, Tool, Ways } from "parts.slint";
 import { Studio } from "state.slint";
 
 // Everything about the drawing that is neither its font nor how many characters it has.
 export component Adjust inherits Side {
     pure function signed(v: float) -> string { v > 0 ? "+" + v : v }
+    // "Your own" was picked just now: its field takes the focus then, but not when it is only there again.
+    property <bool> typing;
 
     SideGroup {
         title: "Characters";
 
-        HorizontalLayout {
-            height: 44px;
-            alignment: start;
-            cross-axis-alignment: center;
+        VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 4px;
 
-            Segments {
+            Ways {
                 name: "Style";
-                choices: [
-                    { text: "Shape", tip: "Characters follow the forms in the picture" },
-                    { text: "Shading", tip: "Fuller characters where it is lighter" },
-                    { text: "Edges", tip: "Shading, with lines along the edges" }
+                ways: [
+                    { text: "Shape", tip: "Characters follow the forms in the picture", sample: "d8b" },
+                    { text: "Shading", tip: "Fuller characters where it is lighter", sample: ".+@" },
+                    { text: "Edges", tip: "Shading, with lines along the edges", sample: "/_\\" },
+                    {
+                        text: "Dots",
+                        tip: "Fine round dots, eight in the place of a character",
+                        shape: "M10.3 2a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M5.3 7a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M10.3 7a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M15.3 7a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M0.3 12a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M5.3 12a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M10.3 12a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M15.3 12a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0M20.3 12a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0-3.4 0"
+                    },
+                    {
+                        text: "Blocks",
+                        tip: "Small squares and halftones, like an old computer game",
+                        shape: "M2 9h5v5h-5zM7 4h5v5h-5zM7 9h5v5h-5zM12 9h5v5h-5zM17 4h5v5h-5zM17 9h5v5h-5zM17-1h5v5h-5z"
+                    }
                 ];
                 current: Studio.style;
                 picked(i) => {
@@ -31,7 +42,13 @@ export component Adjust inherits Side {
             }
         }
 
-        HorizontalLayout {
+        // In the place of the row below, so that nothing moves.
+        if !Studio.letters: Label {
+            height: 40px;
+            text: (Studio.style == 3 ? "Dots" : "Blocks") + " need no characters and no font";
+        }
+
+        if Studio.letters: HorizontalLayout {
             property <[string]> sets: ["Full keyboard", "Classic", "Minimal", "Digits", "Zeros and ones", "Your own"];
             height: 40px;
             spacing: 14px;
@@ -58,21 +75,86 @@ export component Adjust inherits Side {
                     { text: parent.sets[5], sub: "Type the characters to use", checked: Studio.characters == 5 }
                 ];
                 picked(i) => {
+                    root.typing = i == 5;
                     Studio.characters = i;
                     Studio.change("");
                 }
             }
         }
 
-        if Studio.characters == 5: VerticalLayout {
+        if Studio.letters && Studio.characters == 5: VerticalLayout {
             padding-top: 6px;
+            padding-bottom: 6px;
 
             Field {
                 name: "Your characters";
                 hint: "Type the characters to use";
                 text <=> Studio.own;
                 edited => { Studio.change("Your own"); }
-                init => { self.focus(); }
+                init => {
+                    if (root.typing) { self.focus(); }
+                    root.typing = false;
+                }
+            }
+        }
+
+        Dial {
+            label: "Blending";
+            tip: "Mixes neighbouring characters and colours, so that a sky has no bands";
+            value <=> Studio.dithering;
+            text: round(self.value * 100);
+            edited => { Studio.edited(); }
+            reset => { Studio.dithering = 0.8; }
+        }
+    }
+
+    SideGroup {
+        title: "Colour";
+
+        VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 4px;
+
+            Segments {
+                name: "Ink";
+                low: true;
+                choices: [
+                    { text: "Picture", tip: "The colours of the picture" },
+                    { text: "One colour" },
+                    { text: "Palette", tip: "A few colours that go together" }
+                ];
+                current: Studio.ink-kind;
+                picked(i) => { Studio.pick-ink(i); }
+            }
+        }
+
+        if Studio.ink-kind == 2: VerticalLayout {
+            padding-top: 3px;
+            padding-bottom: 3px;
+
+            PaletteButton {
+                text: Studio.palette;
+                strip: Studio.palette-strip;
+                rows: Studio.palettes;
+                picked(i) => { Studio.pick-palette(i); }
+            }
+        }
+
+        if Studio.ink-kind == 1: ColourRow {
+            title: "Ink colour";
+            colour: Studio.ink;
+            edited(colour) => {
+                Studio.ink = colour;
+                Studio.change("Ink colour");
+            }
+        }
+
+        ColourRow {
+            title: "Background";
+            colour: Studio.ground;
+            edited(colour) => {
+                Studio.ground = colour;
+                Studio.change("Background");
             }
         }
     }
@@ -154,43 +236,6 @@ export component Adjust inherits Side {
                 Tool { icon: Glyphs.turn-left; tip: "Turn left"; clicked => { Studio.turn(0); } }
                 Tool { icon: Glyphs.turn-right; tip: "Turn right"; clicked => { Studio.turn(1); } }
                 Tool { icon: Glyphs.flip; tip: "Flip left and right"; clicked => { Studio.turn(2); } }
-            }
-        }
-    }
-
-    SideGroup {
-        title: "Colour";
-
-        SettingRow {
-            title: "Ink";
-
-            Segments {
-                name: "Ink";
-                low: true;
-                choices: [{ text: "Picture" }, { text: "One colour" }];
-                current: Studio.one-colour ? 1 : 0;
-                picked(i) => {
-                    Studio.one-colour = i == 1;
-                    Studio.change("");
-                }
-            }
-        }
-
-        if Studio.one-colour: ColourRow {
-            title: "Ink colour";
-            colour: Studio.ink;
-            edited(colour) => {
-                Studio.ink = colour;
-                Studio.change("Ink colour");
-            }
-        }
-
-        ColourRow {
-            title: "Background";
-            colour: Studio.ground;
-            edited(colour) => {
-                Studio.ground = colour;
-                Studio.change("Background");
             }
         }
     }

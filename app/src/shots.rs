@@ -1,7 +1,7 @@
 //! Debug builds only: photographs the window from inside, with no input and no desktop in the picture.
 //!
-//! `GLYPH_SHOTS` is a file with a step on each line: `open <file>`, `set <setting> <value>`, `font <name>`,
-//! `size <width> <height>`, `max`, `dark` or `light`, `zoom <steps> <x> <y>`, `key <letter>`, `export <file>` with
+//! `GLYPH_SHOTS` is a file with a step on each line: `open <file>`, `set <setting> <value>`, `font <name>`, `look <name>`,
+//! `palette <name>`, `size <width> <height>`, `max`, `dark` or `light`, `zoom <steps> <x> <y>`, `key <letter>`, `export <file>` with
 //! what is chosen in the dialog,
 //! `click <x> <y>`, `double <x> <y>`, `hover <x> <y>`, `press <key>` such as `F1` or `Down`, `hold <key>`, `let-go <key>`,
 //! `full`, which only the window knows, not the screen `say` to print what is set, `save`, `drag <x> <y> <x> <y>`, `wheel <x> <y> <pixels>`, `type <text>`, `wait <milliseconds>`, `shot <file>`.
@@ -111,6 +111,14 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
             let row = slint::Model::iter(&row).position(|row| row.name == rest).expect("a font");
             app.pick_font(row);
         }
+        "look" => {
+            let row = slint::Model::iter(&studio.get_looks()).position(|tile| tile.name == rest).expect("a look");
+            app.apply_look(row);
+        }
+        "palette" => {
+            let row = slint::Model::iter(&studio.get_palettes()).position(|row| row.text == rest).expect("a palette");
+            app.pick_palette(row);
+        }
         "size" => window.window().set_size(LogicalSize::new(number(0), number(1))),
         "max" => window.window().set_maximized(true),
         "dark" => kit.set_theme(nuk::Theme::Dark),
@@ -148,7 +156,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
         "let-go" => window.window().dispatch_event(WindowEvent::KeyReleased { text: key(rest) }),
         "full" => studio.set_full(true),
         "say" => eprintln!(
-            "look {} undo {} redo {} font {} contrast {} columns {} original {} full {} {}",
+            "look {} undo {} redo {} font {} contrast {} columns {} original {} full {} {} style {} blending {} ink {} {} on {:?} swapped {}",
             studio.get_look_in_use(),
             studio.get_can_undo(),
             studio.get_can_redo(),
@@ -158,6 +166,12 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
             studio.get_original() || studio.get_peek(),
             studio.get_full(),
             studio.get_line(),
+            studio.get_style(),
+            studio.get_dithering(),
+            studio.get_ink_kind(),
+            studio.get_palette(),
+            studio.get_ground(),
+            studio.get_invert(),
         ),
         "save" => app.save(),
         "drag" => {
@@ -224,7 +238,8 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 "contrast" => studio.set_contrast(number(1)),
                 "gamma" => studio.set_gamma(number(1)),
                 "invert" => studio.set_invert(number(1) > 0.0),
-                "one-colour" => studio.set_one_colour(number(1) > 0.0),
+                "ink-kind" => return app.pick_ink(number(1) as i32),
+                "dithering" => studio.set_dithering(number(1)),
                 "dragging" => studio.set_dragging(number(1) > 0.0),
                 "original" => studio.set_original(number(1) > 0.0),
                 "compare" => studio.set_compare(number(1) > 0.0),

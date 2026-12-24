@@ -1,4 +1,4 @@
-import { Button, FocusMode, ListRow, ListView, Search, Soft, Tokens, Words } from "@nuk/nuk.slint";
+import { Button, Empty, FocusMode, ListRow, ListView, Search, Soft, Tokens, Words } from "@nuk/nuk.slint";
 import { Dial } from "parts.slint";
 import { Studio } from "state.slint";
 
@@ -9,8 +9,8 @@ import "../../engine/fonts/SpaceMono-Regular.ttf";
 import "../../engine/fonts/VT323-Regular.ttf";
 import "../../engine/fonts/PressStart2P-Regular.ttf";
 
-// All fonts, each written in itself. The arrows try them on the drawing.
-export component Fonts inherits VerticalLayout {
+// Each font written in itself. The arrows try them on the drawing.
+component List inherits VerticalLayout {
     spacing: 12px;
 
     HorizontalLayout {
@@ -122,5 +122,29 @@ export component Fonts inherits VerticalLayout {
         text: round(self.value * 100) + "%";
         edited => { Studio.edited(); }
         reset => { Studio.line-height = 1; }
+    }
+}
+
+// All fonts, or why there are none to choose.
+export component Fonts inherits Rectangle {
+    property <bool> letters: Studio.letters;
+    // What had the focus may be gone with the list or the button, also by an undo.
+    changed letters => { FocusMode.lost += 1; }
+
+    if Studio.letters: List {
+        width: 100%;
+        height: 100%;
+    }
+
+    if !Studio.letters: Empty {
+        width: 100%;
+        y: 0px;
+        title: Studio.style == 3 ? "Dots need no font" : "Blocks need no font";
+        text: "Glyph draws them itself. Choose a style with characters to use a font.";
+        other: "Switch to Shape";
+        other-clicked => {
+            Studio.style = 0;
+            Studio.change("");
+        }
     }
 }
