@@ -7,7 +7,7 @@ use crate::{
     worker::Export,
 };
 
-/// What the worker was asked to export last, for the test.
+// What the worker was asked to export last, for the test.
 #[cfg(test)]
 thread_local! {
     pub static ORDERED: std::cell::Cell<Option<(Format, Size, bool)>> = const { std::cell::Cell::new(None) };
