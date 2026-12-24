@@ -41,7 +41,8 @@ pub fn read_picture(path: &Path, most: u32) -> Result<Frame, Error>;   // longes
 pub fn write_png(path: &Path, frame: &Frame) -> Result<(), Error>;
 
 pub enum Program { Beside, Installed }                  // the FFmpeg next to the exe, or one on the PATH
-pub fn program() -> Option<Program>;                    // starts it to be sure, so not on the UI thread
+pub fn program() -> Option<(Program, Option<String>)>;  // and its version; starts it and waits 5 s at most, so
+                                                        // not on the UI thread
 
 pub fn probe(path: &Path) -> Result<Media, Error>;       // by content; a file with one frame is a Picture
 pub enum Media { Picture, Video(Clip) }                 // animated GIF, PNG and WebP are videos
@@ -192,8 +193,10 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   `.1.bak`) and said; one that can't be opened is not written. A new field needs a default (`#[serde(default)]`).
   `looks.json` is read again before each change, as another window may have written it.
 - Tests and photographs set `GLYPH_FOLDER`; they never touch the real folder.
-- The settings hold the theme and what Glyph is, nothing else. The theme is set before the first frame. Slint's mark
-  (`AboutSlint`) stays there: its licence asks for it.
+- The settings hold the theme and what Glyph is, nothing else. The theme is set before the first frame. Slint's
+  Royalty-free licence 2.0 asks for its mark (`AboutSlint`, there) or for its badge on a public page (in the README);
+  Glyph has both.
+- A held key shows the original until it is let go, or a dialog, a menu or another window takes the keys.
 - The licences have thousands of lines: they are broken into lines when first opened, and only those in view exist.
 - The window gets its icon by hand (`show_icon`), in the exact sizes of the title and the taskbar.
 - Light is mixed in linear light: a cell's brightness is the mean of its linear pixels.

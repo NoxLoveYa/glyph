@@ -118,6 +118,8 @@ export global Studio {
     // 0 as Windows, 1 dark, 2 light.
     in property <int> theme;
     in property <Ffmpeg> ffmpeg;
+    // As it gives it itself, or "".
+    in property <string> ffmpeg-version;
     in property <[NoticeLine]> notices;
 
     // The dialog for the name of a look: a new one (-1), or that of a card.
@@ -246,6 +248,13 @@ export global Studio {
     // Fills `notices`.
     callback read-notices();
 
+    // The key that holds the original is let go, or its release will not get to the drawing.
+    public function end-peek() {
+        if (self.peek) {
+            self.peek = false;
+            self.edited();
+        }
+    }
     public function toggle-original() {
         self.compare = false;
         self.original = !self.original;
