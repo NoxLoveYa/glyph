@@ -8,10 +8,12 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::job::Job;
 use super::{MOST_PIXELS, NO_FFMPEG, NOT_STARTED, UNOPENABLE};
 use crate::Error;
 
@@ -46,17 +48,21 @@ pub fn program() -> Option<(Program, Option<String>)> {
     Some((if beside { Program::Beside } else { Program::Installed }, version.map(str::to_owned)))
 }
 
-/// What the program prints, if it ends well within `patience`. One that takes longer is ended.
+/// What the program prints, if within `patience` it ends well and its pipe closes, which what it starts itself may hold
+/// open. What is left of it then, or of all that, is ended.
 fn answer(command: &mut Command, patience: Duration) -> Option<String> {
+    let until = Instant::now() + patience;
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    // Without a job only the program itself can be ended; the wait is no longer for that.
+    let _job = Job::of(&child);
     let stdout = child.stdout.take().expect("stdout is piped");
     // Read meanwhile: with a full pipe it would never end.
-    let said = std::thread::spawn(move || tail(stdout));
-    let until = Instant::now() + patience;
+    let (send, read) = channel();
+    std::thread::spawn(move || send.send(tail(stdout)));
+    let said = read.recv_timeout(patience).ok();
     loop {
         match child.try_wait() {
-            // Joined only now: what it may have started itself can hold the pipe open after a kill.
-            Ok(Some(status)) => return status.success().then(|| said.join().unwrap_or_default()),
+            Ok(Some(status)) => return said.filter(|_| status.success()),
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
             _ => {
                 let _ = child.kill();
@@ -284,8 +290,6 @@ fn tail(mut from: impl Read) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::channel;
-
     use super::*;
 
     #[test]
@@ -296,6 +300,28 @@ mod tests {
         let asked = Instant::now();
         assert_eq!(answer(&mut ping, Duration::from_millis(200)), None);
         assert!(asked.elapsed() < Duration::from_secs(30));
+        let mut echo = Command::new("cmd");
+        echo.args(["/c", "echo", "said"]);
+        assert_eq!(answer(&mut echo, Duration::from_secs(30)).as_deref(), Some("said\r\n"));
+    }
+
+    #[test]
+    fn a_launcher_whose_child_keeps_the_pipe_is_waited_for_no_longer() {
+        let folder = std::env::temp_dir().join(format!("glyph-launcher-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // It ends well at once. What it started runs on for about a minute, with the pipe, and holds a file.
+        let mut launcher = Command::new("cmd");
+        launcher.raw_arg(r#"/c start /b cmd /c "ping -n 60 127.0.0.1 2>held""#).current_dir(&folder);
+        let asked = Instant::now();
+        assert_eq!(answer(&mut launcher, Duration::from_secs(3)), None);
+        assert!(asked.elapsed() < Duration::from_secs(30));
+        // A file that a program holds can't be removed: it can once that one is ended.
+        let until = Instant::now() + Duration::from_secs(20);
+        while std::fs::remove_file(folder.join("held")).is_err() {
+            assert!(Instant::now() < until, "what the launcher started still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_dir(&folder).unwrap();
     }
 
     #[test]

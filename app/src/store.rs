@@ -84,6 +84,38 @@ impl Left {
         }
         left
     }
+
+    /// `merged` for a window that could not read the file at its start and so started with the defaults: where it still
+    /// has a default, what the file has stays.
+    // shortcut: what was put back to its default meanwhile counts as unchanged; note each change if that matters.
+    pub fn late(&self, now: Self, since: &[Listed]) -> Self {
+        fn keep<T: PartialEq>(ours: &mut T, start: &T, theirs: T) {
+            if ours == start {
+                *ours = theirs;
+            }
+        }
+        // The same for a struct, field by field.
+        fn keep_fields<T: Serialize + DeserializeOwned>(ours: &mut T, start: &T, theirs: &T) {
+            let fields = |value: &T| serde_json::to_value(value).unwrap_or_default();
+            let (mut mixed, start, theirs) = (fields(ours), fields(start), fields(theirs));
+            for (name, value) in mixed.as_object_mut().into_iter().flatten() {
+                keep(value, &start[name], theirs[name].clone());
+            }
+            if let Ok(mixed) = serde_json::from_value(mixed) {
+                *ours = mixed;
+            }
+        }
+        let start = Self::default();
+        let mut left = self.merged(Some(now.clone()), since);
+        keep(&mut left.theme, &start.theme, now.theme);
+        keep_fields(&mut left.settings.look, &start.settings.look, &now.settings.look);
+        keep(&mut left.folder, &start.folder, now.folder);
+        keep(&mut left.window, &start.window, now.window);
+        keep(&mut left.play_once, &start.play_once, now.play_once);
+        keep(&mut left.camera, &start.camera, now.camera);
+        keep_fields(&mut left.export, &start.export, &now.export);
+        left
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -132,7 +164,7 @@ pub fn folder() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glyph"))
 }
 
-/// What the file says, if there is one.
+/// What the file says, if there is one. `Shut` with `WouldBlock` is only for now: another window holds the files.
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Trouble> {
     let _lock = lock(path, PATIENCE).map_err(Trouble::Shut)?;
     read(path)

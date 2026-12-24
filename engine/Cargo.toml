@@ -10,3 +10,8 @@ fontdb = "0.24"
 serde.workspace = true
 swash = "0.2"
 wgpu.workspace = true
+windows-sys = { version = "0.61", features = [
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

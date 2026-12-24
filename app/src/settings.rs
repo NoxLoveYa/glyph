@@ -124,8 +124,10 @@ impl History {
         Some(&self.now)
     }
 
-    pub fn can(&self) -> (bool, bool) {
-        (!self.past.is_empty(), !self.future.is_empty())
+    /// Whether there is a step to undo and one to redo. With `held`, only one that is cropped and turned as now counts.
+    pub fn can(&self, held: bool) -> (bool, bool) {
+        let open = |next: Option<&Settings>| next.is_some_and(|next| !held || next.turn == self.now.turn);
+        (open(self.past.last()), open(self.future.last()))
     }
 
     /// Another picture is there: how the last one was turned is nobody's business any more, only how this one is.
@@ -164,11 +166,11 @@ mod tests {
         assert_eq!(history.undo(), Some(&with(0.7)), "the settings before the look");
         assert_eq!(history.undo(), Some(&with(0.0)), "the whole drag");
         assert_eq!(history.undo(), None);
-        assert_eq!(history.can(), (false, true));
+        assert_eq!(history.can(false), (false, true));
         assert_eq!((history.redo().cloned(), history.redo().cloned()), (Some(with(0.7)), Some(look)));
         history.undo();
         history.step(with(0.1), "Contrast", later(600));
-        assert_eq!(history.can(), (true, false), "a new step ends what could be redone");
+        assert_eq!(history.can(false), (true, false), "a new step ends what could be redone");
     }
 
     #[test]

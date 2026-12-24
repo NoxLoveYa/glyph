@@ -391,6 +391,7 @@ impl App {
             studio.set_saving(!recording);
             studio.set_saving_recording(recording);
         });
+        self.mark_history();
         Some(job)
     }
 
@@ -403,6 +404,7 @@ impl App {
             studio.set_recording(false);
             studio.set_saving(true);
         });
+        self.mark_history();
         self.progress(&Progress::Finishing);
     }
 
@@ -445,6 +447,7 @@ impl App {
             studio.set_recording(false);
             studio.set_closing(false);
         });
+        self.mark_history();
         let text = match saved {
             Ok(Saved::Whole) => format!("Saved {}", name(&path)),
             Ok(Saved::Silent) => format!("Saved {}, but without its sound", name(&path)),
@@ -472,7 +475,7 @@ impl App {
     // Closing.
 
     /// A still is written, or could not be: a window that waited for it closes, or stays to say why.
-    pub(super) fn exported(&self, path: PathBuf, written: Result<(), Error>) {
+    pub(super) fn exported(self: &Arc<Self>, path: PathBuf, written: Result<(), Error>) {
         self.with(|studio| studio.set_exporting(false));
         let close = {
             let mut state = self.state();
@@ -504,17 +507,18 @@ impl App {
             });
             return false;
         }
+        // Also when the close has to wait: no camera is to come on once it was asked for.
+        self.give_up_opening();
         if self.exporting() {
             self.state().moving.closing = true;
             return false;
         }
-        self.give_up_opening();
         self.close_moving();
         true
     }
 
     /// A recording is saved before the window closes; a video that is being saved is given up on.
-    pub fn close_anyway(&self) {
+    pub fn close_anyway(self: &Arc<Self>) {
         self.give_up_opening();
         let Some(job) = self.state().moving.job.clone() else { return self.close_window() };
         self.state().moving.closing = true;
@@ -526,7 +530,7 @@ impl App {
     }
 
     /// Or once the still that is being written is there.
-    fn close_window(&self) {
+    fn close_window(self: &Arc<Self>) {
         if self.exporting() {
             self.state().moving.closing = true;
             return;

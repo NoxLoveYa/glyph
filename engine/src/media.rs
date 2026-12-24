@@ -4,6 +4,7 @@
 //! protocol or a pattern, and nothing inside a file can make FFmpeg open another one.
 
 mod camera;
+mod job;
 mod movie;
 mod pam;
 mod picture;

@@ -78,6 +78,8 @@ struct State {
     listed: Vec<Listed>,
     /// The settings can't be read, so they must not be written.
     shut: bool,
+    /// Another window held them at the start: the first save that gets them reads them too.
+    unread: bool,
     /// The last save failed, which was said.
     unsaved: bool,
     save_due: bool,
@@ -148,9 +150,10 @@ impl App {
             let _ = events.send(event);
         });
         let folder = store::folder();
-        let mut shut = false;
-        let left: Left = read(folder.as_deref(), SETTINGS, "settings").unwrap_or_else(|| {
-            shut = true;
+        let (mut shut, mut unread) = (false, false);
+        let left: Left = read(folder.as_deref(), SETTINGS, "settings").unwrap_or_else(|e| {
+            unread = e.kind() == std::io::ErrorKind::WouldBlock;
+            shut = !unread;
             Left::default()
         });
         let own: Vec<Named> = read(folder.as_deref(), LOOKS, "looks").unwrap_or_default();
@@ -160,6 +163,7 @@ impl App {
             state: Mutex::new(State {
                 folder,
                 shut,
+                unread,
                 unsaved: false,
                 save_due: false,
                 history: History::new(left.settings.clone()),
@@ -449,23 +453,34 @@ impl App {
 
     /// Something that is remembered changed.
     fn changed(&self) {
-        self.with(|studio| {
-            let (undo, redo) = self.state().history.can();
-            studio.set_can_undo(undo);
-            studio.set_can_redo(redo);
-            self.mark_look(studio);
-        });
+        self.mark_history();
+        self.with(|studio| self.mark_look(studio));
         self.save_soon();
     }
 
     pub fn undo(&self) {
-        let before = self.state().history.undo().cloned();
+        let before = self.history_ways().0.then(|| self.state().history.undo().cloned()).flatten();
         self.go_to(before);
     }
 
     pub fn redo(&self) {
-        let after = self.state().history.redo().cloned();
+        let after = self.history_ways().1.then(|| self.state().history.redo().cloned()).flatten();
         self.go_to(after);
+    }
+
+    /// Whether undo and redo may go a step. A recording keeps its crop and turn, so not to one that has others.
+    fn history_ways(&self) -> (bool, bool) {
+        let recording = self.window.upgrade().is_some_and(|window| Studio::get(&window).get_recording());
+        self.state().history.can(recording)
+    }
+
+    /// Shows it on their buttons.
+    fn mark_history(&self) {
+        let (undo, redo) = self.history_ways();
+        self.with(|studio| {
+            studio.set_can_undo(undo);
+            studio.set_can_redo(redo);
+        });
     }
 
     fn go_to(&self, settings: Option<Settings>) {
@@ -910,14 +925,17 @@ impl App {
         });
     }
 
-    pub fn save(&self) {
+    pub fn save(self: &Arc<Self>) {
         let Some(window) = self.window.upgrade() else { return };
         let mut state = self.state();
         state.save_due = false;
         let Some(path) = state.folder.as_ref().map(|folder| folder.join(SETTINGS)).filter(|_| !state.shut) else {
             return;
         };
-        let full = Studio::get(&window).get_full();
+        let studio = Studio::get(&window);
+        let (full, unread) = (studio.get_full(), state.unread);
+        // What the controls have, so that a slider that is still held is not thrown back by what is read late.
+        let held = unread.then(|| look(&studio, &state.font));
         let window = window.window();
         if !window.is_minimized() && !full {
             let (at, size) = (window.position(), window.size().to_logical(window.scale_factor()));
@@ -928,9 +946,20 @@ impl App {
             });
         }
         state.left.settings = state.history.now().clone();
-        let saved = store::change(&path, |now| state.left.merged(now, &state.listed));
-        if saved.is_ok() {
+        if let Some(held) = held {
+            state.left.settings.look = held;
+        }
+        let saved = store::change(&path, |now| match now {
+            Some(now) if unread => state.left.late(now, &state.listed),
+            now => state.left.merged(now, &state.listed),
+        });
+        let mut late = None;
+        if let Ok((written, _)) = &saved {
             state.listed.clear();
+            if unread {
+                late = Some(written.settings.look != state.left.settings.look);
+                (state.left, state.unread) = (written.clone(), false);
+            }
         }
         // The next change tries again, but one message is enough.
         let said = std::mem::replace(&mut state.unsaved, saved.is_err());
@@ -942,6 +971,36 @@ impl App {
             }
             _ => {}
         }
+        if let Some(other_look) = late {
+            self.show_late(other_look);
+        }
+    }
+
+    /// Shows what was read only now, or the next save would write what the window started with over it.
+    fn show_late(self: &Arc<Self>, other_look: bool) {
+        if other_look {
+            let settings = {
+                let state = self.state();
+                Settings { look: state.left.settings.look.clone(), turn: state.turn }
+            };
+            // No way back to before: those steps start from the defaults, and going to one would save them.
+            self.state().history = History::new(settings.clone());
+            self.write(&settings);
+        }
+        self.show_theme();
+        self.list_fonts();
+        self.read_recents();
+        let folder = self.state().folder.clone();
+        if let Ok(own) = read::<Vec<Named>>(folder.as_deref(), LOOKS, "looks") {
+            self.state().looks = own.into_iter().chain(looks::built_in()).collect();
+            self.list_looks();
+        }
+        self.with(|studio| {
+            if studio.get_asking_export() {
+                self.say_export(studio);
+            }
+        });
+        self.changed();
     }
 
     /// Puts the window where it was, or as near as the screens of today allow.
@@ -1199,19 +1258,22 @@ fn on_screen(window: Room, screens: &[Room]) -> Room {
     (x, y, width, height)
 }
 
-/// What a file has, or the defaults; nothing if it must be left alone. Says what is wrong with it.
-fn read<T: serde::de::DeserializeOwned + Default>(folder: Option<&Path>, file: &str, what: &str) -> Option<T> {
-    let Some(folder) = folder else { return Some(T::default()) };
+/// What a file has, or the defaults; an error if it must be left alone, `WouldBlock` if only for now. Says what is wrong
+/// with it, unless it is just that.
+fn read<T: serde::de::DeserializeOwned + Default>(folder: Option<&Path>, file: &str, what: &str) -> std::io::Result<T> {
+    let Some(folder) = folder else { return Ok(T::default()) };
     match store::load(&folder.join(file)) {
-        Ok(value) => Some(value.unwrap_or_default()),
+        Ok(value) => Ok(value.unwrap_or_default()),
         Err(Trouble::Broken(aside)) => {
             put_aside(what, aside);
-            Some(T::default())
+            Ok(T::default())
         }
         Err(Trouble::Shut(e)) => {
             eprintln!("{file}: {e}");
-            kit(|kit| kit.error(&format!("Glyph can't open your {what}. Changes to them are not kept.")));
-            None
+            if e.kind() != std::io::ErrorKind::WouldBlock {
+                kit(|kit| kit.error(&format!("Glyph can't open your {what}. Changes to them are not kept.")));
+            }
+            Err(e)
         }
     }
 }
@@ -1408,6 +1470,36 @@ mod tests {
         let studio = Studio::get(&window);
         let held = || look(&studio, &app.state().font);
 
+        // Another window held the settings at the start. What is still as it started is then taken from the file.
+        assert_eq!(held(), Settings::default().look, "what it starts with counts as unchanged");
+        let folder = std::env::temp_dir().join(format!("glyph-late-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let stored =
+            r#"{ "theme": "Light", "settings": { "look": { "gamma": 0.7 } }, "export": { "picture": "Html" } }"#;
+        std::fs::write(folder.join(SETTINGS), stored).unwrap();
+        let other = std::fs::File::create(folder.join("lock")).unwrap();
+        other.lock().unwrap();
+        let busy = read::<Left>(Some(&folder), SETTINGS, "settings").unwrap_err();
+        assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
+        (app.state().folder, app.state().unread) = (Some(folder.clone()), true);
+        app.pick_theme(1);
+        app.save();
+        assert_eq!(std::fs::read_to_string(folder.join(SETTINGS)).unwrap(), stored);
+        drop(other);
+        app.take(Look { contrast: 0.5, ..held() });
+        // The second time, what was read must be what is written.
+        for _ in 0..2 {
+            app.save();
+            let kept: Left = store::load(&folder.join(SETTINGS)).unwrap().unwrap();
+            assert_eq!((held().contrast, held().gamma), (0.5, 0.7));
+            assert_eq!((kept.settings.look.contrast, kept.settings.look.gamma), (0.5, 0.7));
+            assert_eq!(kept.theme, Theme::Dark);
+            assert_eq!(kept.export.picture, crate::export::Format::Html);
+        }
+        assert!(!studio.get_can_undo(), "no way back to the defaults");
+        app.state().folder = None;
+        std::fs::remove_dir_all(&folder).unwrap();
+
         let edited = Look { ink: Ink::Scale(vec![[1, 2, 3], [250, 0, 9]]), dithering: 0.35, ..Look::default() };
         let edited = Look { glow: 0.3, scanlines: 0.4, grain: 0.5, shift: 0.6, ..edited };
         let palettes = PALETTES.iter().map(|palette| Look { ink: palette.ink(), ..Look::default() });
@@ -1462,9 +1554,35 @@ mod tests {
         assert_eq!(app.state().font, Look::default().font);
         assert!(app.state().left.font_files.is_empty());
 
+        // While the camera records, undo and redo keep to its crop, turn and mirror; the look still goes back and forth.
+        let unturned = app.state().turn;
+        app.turn(1);
+        let turned = app.state().turn;
+        let plain = held();
+        let strong = Look { contrast: 0.5, ..plain.clone() };
+        app.take(strong.clone());
+        studio.set_recording(true);
+        app.undo();
+        assert_eq!((held(), app.state().turn), (plain.clone(), turned));
+        assert!(!studio.get_can_undo() && studio.get_can_redo());
+        app.undo();
+        assert_eq!(app.state().turn, turned, "the step before has another turn");
+        app.redo();
+        assert_eq!(held(), strong);
+        studio.set_recording(false);
+        app.undo();
+        app.undo();
+        assert_eq!(app.state().turn, unturned);
+        studio.set_recording(true);
+        app.redo();
+        assert_eq!(app.state().turn, unturned, "the step ahead has another turn");
+        studio.set_recording(false);
+
         // The window waits for a still that is being written, and stays if it could not be.
         studio.set_exporting(true);
+        let opening = app.state().pending.clone();
         assert!(!app.may_close());
+        assert!(opening.cancelled(), "no camera is to come on once the close was asked for");
         app.event(Event::Exported("a.png".into(), Err(error())));
         assert!(!studio.get_exporting());
         assert!(app.may_close());
