@@ -65,6 +65,7 @@ A look holds all of these. Glyph comes with a set of them, keeps the ones you sa
 | `D` | Compare with the original |
 | `C` | Crop; `Enter` applies it |
 | `F11` | Full screen; `Esc` leaves it |
+| `Ctrl+,` | Settings: theme and licences |
 
 The mouse wheel over the drawing brings it closer. A double click sets a slider back.
 
