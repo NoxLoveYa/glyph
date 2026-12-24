@@ -75,6 +75,8 @@ export global Studio {
     // One pixel of it is one of the screen, times `scale` below 1 where the whole would not fit otherwise.
     in property <image> drawing;
     in property <float> scale: 1;
+    // The picture itself, as large, while the two are compared.
+    in property <image> source;
     // The part of the drawing in the middle of the stage, 0 to 1.
     in-out property <float> centre-x: 0.5;
     in-out property <float> centre-y: 0.5;
@@ -82,6 +84,9 @@ export global Studio {
     in-out property <bool> original;
     // The same as long as a key is held.
     in-out property <bool> peek;
+    // Left of a line the original, right of it the drawing; and where the line is on what is seen of them, 0 to 1.
+    in-out property <bool> compare;
+    in-out property <float> line-at: 0.5;
     // The drawing has the whole screen.
     in property <bool> full;
     // A file is held over the window.
@@ -181,6 +186,17 @@ export global Studio {
     callback pick-font(int);
     callback pick-font-file();
 
+    public function toggle-original() {
+        self.compare = false;
+        self.original = !self.original;
+        self.edited();
+    }
+    public function toggle-compare() {
+        self.original = false;
+        self.line-at = 0.5;
+        self.compare = !self.compare;
+        self.edited();
+    }
     public function change(control: string) {
         self.edited();
         self.settled(control);

@@ -76,11 +76,13 @@ export component StudioScreen inherits StageScreen {
 
         ToggleChips {
             name: "Compare";
-            choices: [{ text: "Original", tip: Studio.kind == Kind.video ? "Or hold B" : "Or hold Space" }];
-            on-now: [Studio.original || Studio.peek];
-            toggled => {
-                Studio.original = !Studio.original;
-                Studio.edited();
+            choices: [
+                { text: "Original", tip: Studio.kind == Kind.video ? "Or hold B" : "Or hold Space" },
+                { text: "Compare", tip: "The original beside the characters (D)" }
+            ];
+            on-now: [Studio.original || Studio.peek, Studio.compare];
+            toggled(i) => {
+                if (i == 0) { Studio.toggle-original(); } else { Studio.toggle-compare(); }
             }
         }
 

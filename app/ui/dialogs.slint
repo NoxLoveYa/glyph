@@ -186,6 +186,7 @@ export component KeySheet inherits Dialog {
         for row in root.video ? root.playing : root.looking: Keys { what: row; }
 
         for row in [
+            { keys: ["D"], does: root.video ? "Compare with the original" : "Compare with the original; arrows move the line" },
             { keys: ["Ctrl", "O"], does: "Open a picture or a video" },
             { keys: ["Ctrl", "V"], does: "Paste a picture or a copied file" },
             { keys: ["Ctrl", "S"], does: "Export; Enter takes what was chosen last" },

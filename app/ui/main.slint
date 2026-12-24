@@ -65,6 +65,15 @@ export component MainWindow inherits AppWindow {
                 }
                 return accept;
             }
+            if (Studio.open && (event.text == "d" || event.text == "D") && !event.modifiers.control && !event.modifiers.alt) {
+                if (!event.repeat) { Studio.toggle-compare(); }
+                return accept;
+            }
+            // Without a video they have nothing else to do.
+            if (Studio.compare && !event.modifiers.control && (event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
+                Studio.line-at = max(0, min(1, Studio.line-at + (event.text == Key.LeftArrow ? -1 : 1) * (event.modifiers.shift ? 0.1 : 0.02)));
+                return accept;
+            }
             if (!event.modifiers.control || event.modifiers.alt || (event.repeat && event.text != "z" && event.text != "y")) { return reject; }
             if (event.text == "o" || event.text == "\u{f}") { Studio.pick-file(); return accept; }
             if (event.text == "v" || event.text == "\u{16}") { Studio.paste(); return accept; }

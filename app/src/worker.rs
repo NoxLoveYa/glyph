@@ -98,11 +98,15 @@ pub struct View {
     /// As many columns as can be read and fill the stage, at most `READABLE_COLUMNS`.
     pub choose_columns: bool,
     pub original: bool,
+    /// Both, to be compared.
+    pub compare: bool,
     pub turn: Turn,
 }
 
 pub struct Shown {
     pub texture: wgpu::Texture,
+    /// To compare with, if that is wanted: of the same frame and as large.
+    pub original: Option<wgpu::Texture>,
     pub grid: Grid,
     /// Below 1 where the drawing is larger than the stage.
     pub scale: f32,
@@ -420,6 +424,7 @@ impl Worker {
         } else {
             self.gpu.as_mut()?.drawer.draw(&self.fonts, look, grid, self.next)
         };
+        let original = view.compare.then(|| self.gpu.as_ref()?.drawer.renderer.original(look, grid.size()).into());
         // Waiting for the GPU here is what keeps a fast drag from piling up drawings.
         let _ = self.gpu.as_ref()?.device.poll(wgpu::PollType::wait_indefinitely());
         let part = |room: u32, size: u32| room as f32 / size as f32;
@@ -427,6 +432,7 @@ impl Worker {
         let (id, seconds) = self.opened.as_ref().map(|opened| (opened.id, opened.seconds))?;
         Some(drawn.map(|texture| Shown {
             texture,
+            original: original.flatten(),
             grid,
             scale: match view.cell {
                 Some(_) => 1.0,

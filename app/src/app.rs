@@ -262,6 +262,7 @@ impl App {
             studio.set_kind(kind);
             studio.set_name(name(&path));
             studio.set_original(false);
+            studio.set_compare(false);
             studio.set_close_up(false);
             studio.set_centre_x(0.5);
             studio.set_centre_y(0.5);
@@ -336,6 +337,7 @@ impl App {
                     stage,
                     cell: state.cell,
                     original: studio.get_original() || studio.get_peek(),
+                    compare: studio.get_compare(),
                     turn: state.turn,
                 }
             };
@@ -898,11 +900,13 @@ impl App {
     fn show(&self, shown: Shown) {
         #[cfg(debug_assertions)]
         SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Shown { texture, grid, scale, fitting_cell, font, stage, id, seconds } = shown;
+        let Shown { texture, original, grid, scale, fitting_cell, font, stage, id, seconds } = shown;
         let Ok(drawing) = Image::try_from(texture) else { return };
+        let original = original.and_then(|texture| Image::try_from(texture).ok()).unwrap_or_default();
         self.with(|studio| {
             let mut state = self.state();
             studio.set_drawing(drawing);
+            studio.set_source(original);
             studio.set_scale(scale);
             if state.grid != Some(grid) {
                 studio.set_line(format!("{} by {} characters", grid.columns, grid.rows).into());

@@ -226,6 +226,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 "one-colour" => studio.set_one_colour(number(1) > 0.0),
                 "dragging" => studio.set_dragging(number(1) > 0.0),
                 "original" => studio.set_original(number(1) > 0.0),
+                "compare" => studio.set_compare(number(1) > 0.0),
                 "tab" => studio.set_tab(number(1) as i32),
                 "choosing" => studio.set_choosing(number(1) > 0.0),
                 "keys-open" => studio.set_keys_open(number(1) > 0.0),
