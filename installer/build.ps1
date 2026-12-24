@@ -76,6 +76,10 @@ if ($Sign) { & $Sign $remover }
 
 # ---- The package of Inno Setup ----
 $defines = "/DApp=$App", "/DStage=$Stage", "/DRemover=$remover"
+# The folders of the app, each ended with |, a folder before those inside it: window.iss unlinks them.
+$base = (Get-Item $Stage).FullName.TrimEnd('\')
+$folders = Get-ChildItem $base -Directory -Recurse -Force | ForEach-Object { $_.FullName.Substring($base.Length + 1) + '|' }
+$defines += "/DFolders=$($folders -join '')"
 if ($Version) { $defines += "/DAppVersion=$Version" }
 if ($Icon) { $defines += "/DAppIcon=$((Resolve-Path $Icon).Path)" }
 Invoke-Checked $Iscc (@('/Q', "/O$work") + $defines + (Resolve-Path $Script).Path)

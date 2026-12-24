@@ -313,18 +313,26 @@ pub fn show_file(file: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Stdio;
+
     use super::*;
 
     #[test]
     fn what_outlives_its_parent_is_waited_for() {
         let tree = Tree::join().unwrap();
-        // cmd ends at once and leaves ping behind, as the uninstaller leaves its copy.
-        Command::new("cmd")
-            .args(["/c", "start", "/b", "ping", "-n", "3", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .status()
+        // cmd ends at once and leaves findstr behind, as the uninstaller leaves its copy. findstr reads until its input
+        // closes, so it ends when the test says so.
+        let mut cmd = Command::new("cmd")
+            .args(["/c", "start", "/b", "findstr", "x"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
             .unwrap();
+        // Taken first: waiting would close it.
+        let release = cmd.stdin.take();
+        cmd.wait().unwrap();
         assert!(!tree.is_alone().unwrap());
+        drop(release);
         let until = std::time::Instant::now() + Duration::from_secs(30);
         while !tree.is_alone().unwrap() {
             assert!(std::time::Instant::now() < until, "it never ends");

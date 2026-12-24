@@ -1,8 +1,9 @@
 ; What Inno Setup installs: the part of the app. build.ps1 compiles it and passes:
 ;   /DApp=<app.iss>  /DStage=<folder with exactly the files to install>  /DRemover=<the window without a package>
+;   /DFolders=<the folders in it, each ended with |>
 ; People never see its pages: the window runs it silently.
 
-#if !Defined(App) || !Defined(Stage) || !Defined(Remover)
+#if !Defined(App) || !Defined(Stage) || !Defined(Remover) || !Defined(Folders)
   #error Compile with build.ps1
 #endif
 
@@ -30,40 +31,49 @@ SolidCompression=yes
 CloseApplications=no
 
 [Code]
-{ Whether the desktop shortcut of this name leads to this installation. Only such a one is replaced or removed: another
-  may lead to a portable copy or to another program. }
-function IsOurShortcut: Boolean;
+{ Whether the shortcut of this name in this folder, the desktop or the Start menu, leads to this installation. Only such
+  a one is replaced or removed: another may lead to a portable copy or to another program. }
+function IsOurShortcut(const Where: String): Boolean;
 var
   Shell, Folder: Variant;
 begin
   Result := False;
-  if not FileExists(ExpandConstant('{autodesktop}\{#AppName}.lnk')) then
+  if not FileExists(ExpandConstant(Where) + '\{#AppName}.lnk') then
     Exit;
   try
     { Not WScript.Shell, which garbles letters outside the code page of Windows. }
     Shell := CreateOleObject('Shell.Application');
-    Folder := Shell.NameSpace(ExpandConstant('{autodesktop}'));
+    Folder := Shell.NameSpace(ExpandConstant(Where));
     Result := CompareText(Folder.ParseName('{#AppName}.lnk').GetLink.Path, ExpandConstant('{app}\{#AppExe}')) = 0;
   except
-    Log('The desktop shortcut was not read, so it stays: ' + GetExceptionMessage);
+    Log('The shortcut was not read, so it stays: ' + GetExceptionMessage);
   end;
 end;
 
 { Nothing of somebody else's has the name. Before it makes a shortcut, Inno Setup also deletes a .url and a .pif. }
-function IsShortcutFree: Boolean;
+function IsShortcutFree(const Where: String): Boolean;
 var
   Name: String;
 begin
-  Name := ExpandConstant('{autodesktop}\{#AppName}');
+  Name := ExpandConstant(Where) + '\{#AppName}';
   Result := not FileExists(Name + '.url') and not FileExists(Name + '.pif')
-    and (not FileExists(Name + '.lnk') or IsOurShortcut);
+    and (not FileExists(Name + '.lnk') or IsOurShortcut(Where));
+end;
+
+procedure RemoveOurShortcut(const Where: String);
+begin
+  if IsOurShortcut(Where) then
+    DeleteFile(ExpandConstant(Where) + '\{#AppName}.lnk');
 end;
 
 <event('CurUninstallStepChanged')>
-procedure RemoveShortcut(CurUninstallStep: TUninstallStep);
+procedure RemoveShortcuts(CurUninstallStep: TUninstallStep);
 begin
-  if (CurUninstallStep = usPostUninstall) and IsOurShortcut then
-    DeleteFile(ExpandConstant('{autodesktop}\{#AppName}.lnk'));
+  if CurUninstallStep = usPostUninstall then
+  begin
+    RemoveOurShortcut('{autoprograms}');
+    RemoveOurShortcut('{autodesktop}');
+  end;
 end;
 
 [Tasks]
@@ -71,15 +81,16 @@ Name: "desktopicon"; Description: "Desktop shortcut"; Flags: unchecked
 
 [InstallDelete]
 ; The switch was turned off for an update.
-Type: files; Name: "{autodesktop}\{#AppName}.lnk"; Tasks: not desktopicon; Check: IsOurShortcut
+Type: files; Name: "{autodesktop}\{#AppName}.lnk"; Tasks: not desktopicon; Check: IsOurShortcut('{autodesktop}')
 
 [Files]
 Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppId}"
-; Removed by the code above: Inno Setup would remove whatever has the name by then.
+; Both are removed by the code above: Inno Setup would remove whatever has the name by then.
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppId}"; \
+  Check: IsShortcutFree('{autoprograms}'); Flags: uninsneveruninstall
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppId}"; Tasks: desktopicon; \
-  Check: IsShortcutFree; Flags: uninsneveruninstall
+  Check: IsShortcutFree('{autodesktop}'); Flags: uninsneveruninstall
 
 #include "window.iss"
