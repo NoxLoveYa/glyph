@@ -13,10 +13,13 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `engine/src/font.rs` | The fonts there are, and `Atlas`: the characters of a `Look`'s font at one cell size |
 | `engine/src/render.rs`, `engine/src/shaders/` | `Renderer`: a `Frame`, an `Atlas` and a `Look` to a texture |
 | `app/` | The window. Only it knows Slint and the kit |
-| `app/src/worker.rs` | The one thread that has the fonts and the `Renderer`: views, export, copy |
-| `app/src/app.rs` | From the controls to a `View` for the worker, and back; zoom, fonts, messages |
+| `app/src/worker.rs` | The one thread that has the fonts and the `Renderer`: views, the cards of the looks, export, copy |
+| `app/src/app.rs` | From the controls to a `View` for the worker, and back; zoom, looks, fonts, recent files, full screen, messages |
+| `app/src/settings.rs` | `Settings` (a `Look` and how the picture is turned) and `History`: undo and redo |
+| `app/src/store.rs` | `settings.json` and `looks.json` in `%APPDATA%\Glyph` |
+| `app/src/looks.rs` | The looks that come with Glyph, and "Surprise me" |
 | `app/src/shots.rs` | Debug builds: photographs the window from inside, by the script named in `GLYPH_SHOTS` |
-| `app/ui/` | `studio.slint` the screen, `stage.slint` the drawing, `state.slint` what both sides share |
+| `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `state.slint` what both sides share |
 
 ## Contract
 
@@ -59,8 +62,17 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   in pixels cuts the drawing, not the characters. Tiny cells are stretched a little by the rounding.
 - The renderer uses no compute: the limits of the device Slint makes have none.
 - Shape: where a cell is flat its ink alone decides, as in Shading; the more contrast in it, the more the place of the ink.
-- Fit shows the whole picture with the largest whole-pixel cells. Until the slider is touched, the columns are the most
-  (40 to 160) that keep cells of 4 pixels.
+- Fit shows the whole picture with the largest whole-pixel cells; if they leave more than a tenth of the stage empty, with
+  cells a pixel larger, shown smaller. `Look::columns` 0 means that Glyph chooses: 40 to 200, in cells of at least 4 pixels.
+  Full screen keeps the columns.
+- A look is everything but the picture. How the picture is turned belongs to the picture: it can be undone, but no look
+  has it.
+- An undo step ends where a control is let go. Every change of a setting ends in `App::settled`.
+- The cards of the looks are drawn by the worker only while no view waits.
+- What the user made is never lost: files are written beside and renamed; one that can't be parsed is renamed to `.bak` (then
+  `.1.bak`) and said; one that can't be opened is not written. A new field needs a default (`#[serde(default)]`).
+  `looks.json` is read again before each change, as another window may have written it.
+- Tests and photographs set `GLYPH_FOLDER`; they never touch the real folder.
 - Light is mixed in linear light: a cell's brightness is the mean of its linear pixels.
 - Reading, atlases and saving run off the UI thread. An older result never replaces a newer one.
 - Files other people made are untrusted: sizes are checked before memory is taken, a name is an argument, never a shell line.
