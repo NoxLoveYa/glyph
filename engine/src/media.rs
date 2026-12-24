@@ -23,6 +23,7 @@ const NO_FFMPEG: &str = "Glyph can't find FFmpeg. Put ffmpeg.exe next to the app
 const NOT_STARTED: &str = "Glyph couldn't run FFmpeg. Restart the app and try again.";
 
 /// The first picture in a file, upright, its longest side at most `most` pixels.
+// shortcut: AVIF transparency is a second stream and is lost; merge it in when someone needs it.
 pub fn read_picture(path: &Path, most: u32) -> Result<Frame, Error> {
     let file = File::open(path).map_err(|e| Error::new(UNOPENABLE, e))?;
     let most = most.max(1);

@@ -5,4 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+fontdb = "0.24"
+swash = "0.2"
 wgpu.workspace = true
