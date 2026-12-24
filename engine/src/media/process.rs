@@ -25,6 +25,24 @@ pub(super) fn ffmpeg() -> Command {
     command
 }
 
+/// The FFmpeg that Glyph runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// The one next to the app.
+    Beside,
+    /// The one on PATH.
+    Installed,
+}
+
+/// Which FFmpeg there is, if one runs. Starts it, so not on the window's thread.
+pub fn program() -> Option<Program> {
+    let mut command = ffmpeg();
+    let beside = Path::new(command.get_program()).is_absolute();
+    command.arg("-version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let runs = command.status().is_ok_and(|status| status.success());
+    runs.then_some(if beside { Program::Beside } else { Program::Installed })
+}
+
 pub(super) fn open(path: &Path) -> Result<File, Error> {
     File::open(path).map_err(|e| Error::new(UNOPENABLE, e))
 }
