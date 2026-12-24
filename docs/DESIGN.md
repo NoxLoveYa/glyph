@@ -31,7 +31,7 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `docs/images/` | The pictures of the README, made with Glyph from public domain sources |
 | `installer/` | The setup: the installer window of `native-ui-kit` around Inno Setup. `app.iss` holds what is Glyph's own |
 | `ci/ffmpeg/`, `.github/workflows/ffmpeg.yml` | The `ffmpeg.exe` that ships: built from pinned sources, static, GPL-3.0 |
-| `scripts/release.ps1`, `scripts/third-party.ps1` | The files of a release; `THIRD-PARTY.md` from `about.toml` and `about.hbs` |
+| `scripts/release.ps1`, `scripts/third-party.ps1` | The files of a release; `THIRD-PARTY.md` from `about.md`, `about.toml` and the crates' own licence files |
 
 ## Contract
 
