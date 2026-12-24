@@ -193,7 +193,8 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   `looks.json` is read again before each change, as another window may have written it.
 - Tests and photographs set `GLYPH_FOLDER`; they never touch the real folder.
 - The settings hold the theme and what Glyph is, nothing else. The theme is set before the first frame. Slint's mark
-  (`AboutSlint`) stays there: its licence asks for it.
+  (`AboutSlint`) stays there. Its Royalty-free 2.0 licence asks for this widget in the app or for its badge on a public
+  page; Glyph has both (the badge ends the README).
 - The licences have thousands of lines: they are broken into lines when first opened, and only those in view exist.
 - The window gets its icon by hand (`show_icon`), in the exact sizes of the title and the taskbar.
 - Light is mixed in linear light: a cell's brightness is the mean of its linear pixels.
