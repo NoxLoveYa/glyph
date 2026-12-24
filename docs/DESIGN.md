@@ -9,7 +9,7 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 |---|---|
 | `engine/src/look.rs` | `Look`: every setting. Plain data |
 | `engine/src/grid.rs` | `Grid`: columns, rows, whole pixels per cell, the cell's exact aspect |
-| `engine/src/media.rs` | FFmpeg: a file to a `Frame`, a `Frame` to a file |
+| `engine/src/media.rs`, `engine/src/media/` | FFmpeg: pictures, videos and webcams to `Frame`s, `Frame`s to PNG, MP4 and GIF |
 | `engine/src/font.rs` | The fonts there are, and `Atlas`: the characters of a `Look`'s font at one cell size |
 | `engine/src/render.rs`, `engine/src/shaders/` | `Renderer`: a `Frame`, an `Atlas` and a `Look` to a texture |
 | `app/` | The window. Only it knows Slint and the kit |
@@ -24,6 +24,27 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 // media
 pub fn read_picture(path: &Path, most: u32) -> Result<Frame, Error>;   // longest side at most `most`, upright
 pub fn write_png(path: &Path, frame: &Frame) -> Result<(), Error>;
+
+pub fn probe(path: &Path) -> Result<Media, Error>;       // by content; a file with one frame is a Picture
+pub enum Media { Picture, Video(Clip) }                 // animated GIF, PNG and WebP are videos
+pub struct Clip { pub width: u32, pub height: u32,      // upright, in square pixels
+                  pub rate: (u32, u32),                 // frames per second as a fraction, 1..=60
+                  pub duration: Option<f64>, pub sound: bool, /* private: path, how to seek */ }
+
+pub struct Video;                                       // drop ends FFmpeg
+impl Video { pub fn open(clip: &Clip, from_seconds: f64, most: u32) -> Result<Self, Error>;
+             pub fn camera(camera: &Camera, most: u32) -> Result<Self, Error>;
+             pub fn read(&mut self, frame: &mut Frame) -> Result<Option<f64>, Error>;   // seconds; reuses the memory
+             pub fn canceller(&self) -> Canceller; }
+impl Canceller { pub fn cancel(&self); }                // Clone + Send; a waiting `read` gives None
+pub struct Camera { pub name: String, /* private: id */ }
+pub fn cameras() -> Result<Vec<Camera>, Error>;          // none is an empty list
+
+pub struct Movie;                                       // nothing at `path` until `finish`; drop gives up
+impl Movie { pub fn create(path: &Path, size: (u32, u32), rate: (u32, u32),
+                           sound: Option<(&Path, f64)>) -> Result<Self, Error>;         // `.gif`: GIF, else MP4
+             pub fn write(&mut self, frame: &Frame) -> Result<(), Error>;
+             pub fn finish(self) -> Result<(), Error>; }
 
 // grid: rows come from the exact aspect, not from the rounded cell
 pub struct Grid { pub columns: u32, pub rows: u32, pub cell_width: u32, pub cell_height: u32, pub aspect: f32 }
@@ -64,6 +85,11 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - Light is mixed in linear light: a cell's brightness is the mean of its linear pixels.
 - Reading, atlases and saving run off the UI thread. An older result never replaces a newer one.
 - Files other people made are untrusted: sizes are checked before memory is taken, a name is an argument, never a shell line.
+  FFmpeg gets them as an open file with `-protocol_whitelist fd`; only Glyph's own temporary files go by name, as `file:`.
+- `Video::open` starts with the frame on show at `from_seconds`, or with the first one where the pictures start later. The
+  time of the first frame read is what `Movie::create` wants for the sound.
+- `probe`, `cameras`, `open`, `read`, `write` and `finish` wait for FFmpeg; `finish` of a long GIF takes a while.
+- A camera's frames come when they come, timed from the start; a `Movie` has a constant rate.
 
 ## Steps
 
