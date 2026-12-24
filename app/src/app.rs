@@ -459,6 +459,10 @@ impl App {
             self.set_ink_kind(studio, kind);
             studio.set_invert(look.invert);
             studio.set_ground(rgb(look.ground));
+            studio.set_glow(look.glow);
+            studio.set_scanlines(look.scanlines);
+            studio.set_grain(look.grain);
+            studio.set_shift(look.shift);
         });
         self.mark_font();
         self.edited();
@@ -886,9 +890,10 @@ impl App {
                     let (width, height) = grid.size();
                     let scale = studio.get_scale();
                     let grown = next as f32 / grid.cell_width as f32;
-                    let middle = |at: f32, room: i32, size: u32, centre: f32| {
-                        let (room, size) = (room as f32, size as f32);
-                        let shown = size * scale;
+                    // With effects it may be drawn as small as it is shown.
+                    let drawn = studio.get_drawing().size();
+                    let middle = |at: f32, room: i32, drawn: u32, size: u32, centre: f32| {
+                        let (room, shown, size) = (room as f32, drawn as f32 * scale, size as f32);
                         let left = if shown <= room {
                             (room - shown) / 2.0
                         } else {
@@ -898,8 +903,8 @@ impl App {
                     };
                     state.centre = Some((
                         next,
-                        middle(x, studio.get_stage_width(), width, studio.get_centre_x()),
-                        middle(y, studio.get_stage_height(), height, studio.get_centre_y()),
+                        middle(x, studio.get_stage_width(), drawn.width, width, studio.get_centre_x()),
+                        middle(y, studio.get_stage_height(), drawn.height, height, studio.get_centre_y()),
                     ));
                     state.cell = Some(next);
                 }
@@ -1223,6 +1228,10 @@ fn look(studio: &Studio, font: &Font) -> Look {
             _ => Ink::Nearest(colours()),
         },
         ground: rgb(studio.get_ground()),
+        glow: studio.get_glow(),
+        scanlines: studio.get_scanlines(),
+        grain: studio.get_grain(),
+        shift: studio.get_shift(),
     }
 }
 
@@ -1252,6 +1261,7 @@ mod tests {
         let held = || look(&studio, &app.state().font);
 
         let edited = Look { ink: Ink::Scale(vec![[1, 2, 3], [250, 0, 9]]), dithering: 0.35, ..Look::default() };
+        let edited = Look { glow: 0.3, scanlines: 0.4, grain: 0.5, shift: 0.6, ..edited };
         let palettes = PALETTES.iter().map(|palette| Look { ink: palette.ink(), ..Look::default() });
         for look in looks::built_in().into_iter().map(|named| named.look).chain(palettes).chain([edited.clone()]) {
             app.take(look.clone());

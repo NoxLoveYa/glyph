@@ -29,6 +29,24 @@ pub struct Look {
     pub ink: Ink,
     /// Behind the characters, sRGB.
     pub ground: [u8; 3],
+    // The effects, laid over the finished drawing: 0 to 1, and 0 leaves it as it is.
+    /// Bright characters shed light around them.
+    pub glow: f32,
+    /// Fine level lines, as on a tube screen.
+    pub scanlines: f32,
+    pub grain: f32,
+    /// Red and blue drawn apart, the more the nearer to the edges.
+    pub shift: f32,
+}
+
+impl Look {
+    pub fn has_effects(&self) -> bool {
+        [self.glow, self.scanlines, self.grain, self.shift].iter().any(|effect| *effect > 0.0)
+    }
+
+    pub fn without_effects(&self) -> Self {
+        Self { glow: 0.0, scanlines: 0.0, grain: 0.0, shift: 0.0, ..self.clone() }
+    }
 }
 
 /// The most colours of a palette; those after them are left out.
@@ -89,6 +107,10 @@ impl Default for Look {
             dithering: 0.8,
             ink: Ink::Picture,
             ground: [12, 11, 10],
+            glow: 0.0,
+            scanlines: 0.0,
+            grain: 0.0,
+            shift: 0.0,
         }
     }
 }

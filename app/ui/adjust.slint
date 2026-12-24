@@ -239,4 +239,45 @@ export component Adjust inherits Side {
             }
         }
     }
+
+    // Last, as they are laid over the finished drawing.
+    SideGroup {
+        title: "Effects";
+
+        Dial {
+            label: "Glow";
+            tip: "Bright characters shed soft light";
+            value <=> Studio.glow;
+            text: round(self.value * 100);
+            edited => { Studio.edited(); }
+            reset => { Studio.glow = 0; }
+        }
+
+        Dial {
+            label: "Scanlines";
+            tip: "Fine lines, as on an old screen";
+            value <=> Studio.scanlines;
+            text: round(self.value * 100);
+            edited => { Studio.edited(); }
+            reset => { Studio.scanlines = 0; }
+        }
+
+        Dial {
+            label: "Film grain";
+            tip: "Fine specks, as on a strip of film";
+            value <=> Studio.grain;
+            text: round(self.value * 100);
+            edited => { Studio.edited(); }
+            reset => { Studio.grain = 0; }
+        }
+
+        Dial {
+            label: "Colour shift";
+            tip: "Red and blue drift apart towards the edges";
+            value <=> Studio.shift;
+            text: round(self.value * 100);
+            edited => { Studio.edited(); }
+            reset => { Studio.shift = 0; }
+        }
+    }
 }

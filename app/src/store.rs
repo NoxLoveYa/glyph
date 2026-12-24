@@ -148,8 +148,8 @@ mod tests {
             "ground": [4, 5, 6] }"#;
         let look: Look = serde_json::from_str(before_dithering).unwrap();
         assert_eq!(
-            (look.style, look.ink, look.dithering),
-            (Style::Edges, Ink::One([1, 2, 3]), Look::default().dithering)
+            (look.style, &look.ink, look.dithering, look.has_effects()),
+            (Style::Edges, &Ink::One([1, 2, 3]), Look::default().dithering, false)
         );
         assert_eq!(
             serde_json::from_str::<Left>("{}").unwrap().export,

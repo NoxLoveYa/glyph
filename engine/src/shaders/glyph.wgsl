@@ -1,6 +1,7 @@
 // Every pass covers its target with one triangle. In order: `average` shrinks the picture, step by step, and then to
 // 4 x 6 samples for each cell, or one for each dot or block; `gradient` finds the edges in those, `detail` how much of a
 // dot is lit; `choose` picks a character and a colour for each cell; `paint` draws them. `original` is the picture itself.
+// With effects `finish` takes the place of `paint`, after `shed` and `blur` made the light for the glow.
 
 struct Settings {
     grid: vec2f,
@@ -26,6 +27,14 @@ struct Settings {
     under: f32,
     // The height of a cell by its width; `cell` is in whole pixels, only for `paint`.
     aspect: f32,
+    // For `finish`: pixels of the drawing for each of the target. For `blur`: how far and which way, in its own pixels.
+    span: vec2f,
+    glow: f32,
+    scanlines: f32,
+    grain: f32,
+    shift: f32,
+    // Another one for each picture, so that the grain of a video moves.
+    frame: f32,
     colours: array<vec4f, 16>,
 }
 
@@ -38,6 +47,7 @@ struct Settings {
 // The cells of the drawing before, for `choose`.
 @group(0) @binding(5) var before: texture_2d<f32>;
 @group(0) @binding(6) var noise: texture_2d<f32>;
+@group(0) @binding(7) var between: sampler;
 
 const PER_CELL = vec2i(4, 6);
 const SHAPE = 1.0;
@@ -48,6 +58,12 @@ const BLOCKS = 4.0;
 const ALIKE = 0.07;
 // How much worse it is where the ground shows and shouldn't than where an edge is soft.
 const HOLE = 60.0;
+// Scanlines in the height of a picture, about, and grains along its longer side.
+const LINES = 130.0;
+const GRAINS = 1100.0;
+// How far red and blue go at the edges: in widths of a cell, but at least a part of the picture's longer side.
+const SHIFT = 0.5;
+const LEAST_SHIFT = 0.004;
 
 @vertex fn cover(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
@@ -491,6 +507,162 @@ fn laid(ink: vec3f, cover: f32) -> vec3f {
     let cell = textureLoad(first, at / size, 0);
     let cover = textureLoad(atlas, at % size, i32(round(cell.a * 255.0)), 0).r;
     return vec4f(laid(cell.rgb, cover), 1.0);
+}
+
+// The effects. Every length in them goes by the cell or the picture, so that a drawing of any size looks the same.
+
+// The light of the drawing around `middle`, which is in pixels, over so many of them. As `paint` has it.
+fn drawn(middle: vec2f, span: vec2f) -> vec3f {
+    let size = vec2i(look.cell);
+    let last = vec2f(vec2i(textureDimensions(first)) * size - 1);
+    let low = middle - span * 0.5;
+    let high = low + span;
+    var sum = vec3f(0.0);
+    var weight = 0.0;
+    for (var y = floor(low.y); y < high.y; y += 1.0) {
+        for (var x = floor(low.x); x < high.x; x += 1.0) {
+            let inside = max(min(high, vec2f(x, y) + 1.0) - max(low, vec2f(x, y)), vec2f(0.0));
+            let at = vec2i(clamp(vec2f(x, y), vec2f(0.0), last));
+            let cell = textureLoad(first, at / size, 0);
+            let cover = textureLoad(atlas, at % size, i32(round(cell.a * 255.0)), 0).r;
+            sum += linear(laid(cell.rgb, cover)) * inside.x * inside.y;
+            weight += inside.x * inside.y;
+        }
+    }
+    return sum / weight;
+}
+
+// By how much the drawing is lighter than its ground, or darker: what the glow is made of. Dim characters shed next to
+// nothing, or a dark picture would lie in fog.
+@fragment fn shed(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let part = vec2f(textureDimensions(first)) * look.cell / look.size;
+    let away = drawn(p.xy * part, max(part, vec2f(1.0))) - look.ground;
+    let strong = max(abs(away.r), max(abs(away.g), abs(away.b)));
+    return vec4f(away * strong / (strong + 0.2), 1.0);
+}
+
+@fragment fn blur(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let reach = max(look.span.x, look.span.y);
+    let way = vec2i(sign(look.span));
+    let there = vec2i(textureDimensions(first));
+    let far = i32(ceil(reach * 3.0));
+    var sum = vec3f(0.0);
+    var weight = 0.0;
+    for (var i = -far; i <= far; i++) {
+        let near = exp(-f32(i * i) / (2.0 * reach * reach));
+        let at = vec2i(p.xy) + way * i;
+        weight += near;
+        // There is no light beyond the picture.
+        if (all(at >= vec2i(0)) && all(at < there)) { sum += textureLoad(first, at, 0).rgb * near; }
+    }
+    return vec4f(sum / weight, 1.0);
+}
+
+// Between the pixels of a small texture by a cubic B-spline: with straight lines between them they would show.
+fn smoothed(image: texture_2d<f32>, place: vec2f) -> vec3f {
+    let size = vec2f(textureDimensions(image));
+    let at = place * size - 0.5;
+    let f = fract(at);
+    let g = 1.0 - f;
+    let a = g * g * g / 6.0;
+    let b = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let d = f * f * f / 6.0;
+    let c = 1.0 - a - b - d;
+    // Two of the four at once, by the place between them.
+    let low = (floor(at) - 0.5 + b / (a + b)) / size;
+    let high = (floor(at) + 1.5 + d / (c + d)) / size;
+    let part = a + b;
+    let upper = mix(textureSampleLevel(image, between, vec2f(high.x, low.y), 0.0), textureSampleLevel(image, between, low, 0.0), part.x);
+    let lower = mix(textureSampleLevel(image, between, high, 0.0), textureSampleLevel(image, between, vec2f(low.x, high.y), 0.0), part.x);
+    return mix(lower, upper, part.y).rgb;
+}
+
+fn chance(at: vec2i, frame: u32) -> f32 {
+    // PCG, by Jarzynski and Olano.
+    var v = vec3u(vec2u(at), frame) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v = v ^ (v >> vec3u(16u));
+    v.x += v.y * v.z;
+    return f32(v.x >> 8u) / 16777216.0;
+}
+
+// Soft grains, one for each whole step of `at`, around 0.
+fn grains(at: vec2f, frame: u32) -> f32 {
+    let f = fract(at);
+    let g = 1.0 - f;
+    let b = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    let c = (4.0 - 6.0 * g * g + 3.0 * g * g * g) / 6.0;
+    let across = vec4f(g.x * g.x * g.x / 6.0, b.x, c.x, f.x * f.x * f.x / 6.0);
+    let down = vec4f(g.y * g.y * g.y / 6.0, b.y, c.y, f.y * f.y * f.y / 6.0);
+    var sum = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            sum += (chance(vec2i(floor(at)) + vec2i(x, y), frame) - 0.5) * across[x] * down[y];
+        }
+    }
+    return sum;
+}
+
+// For colours that have no red or no blue: some of their strength counts as both, or nothing would be seen to shift.
+fn greyed(c: vec3f) -> vec3f {
+    return mix(c, vec3f(max(c.r, max(c.g, c.b))), 0.5);
+}
+
+@fragment fn finish(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let cells = vec2f(textureDimensions(first));
+    let whole = cells * look.cell;
+    let at = p.xy * look.span;
+    let span = max(look.span, vec2f(1.0));
+    let place = at / whole;
+    let long = max(whole.x, whole.y);
+    var c = drawn(at, span);
+
+    if (look.shift > 0.0) {
+        let away = (place * 2.0 - 1.0) * look.shift * max(look.cell.x * SHIFT, long * LEAST_SHIFT);
+        let here = greyed(c);
+        c.r += greyed(drawn(at - away, span)).r - here.r;
+        c.b += greyed(drawn(at + away, span)).b - here.b;
+        c = max(c, vec3f(0.0));
+    }
+
+    var lines = 1.0;
+    if (look.scanlines > 0.0) {
+        // Always whole lines in a cell: others would beat with the rows of characters.
+        let count = max(round(LINES / cells.y), 1.0);
+        let pitch = look.cell.y / look.span.y / count;
+        let half = 3.14159265 / pitch;
+        // What a pixel covers of the wave, and none of it where it has too few pixels.
+        let seen = sin(half) / half * smoothstep(2.4, 4.0, pitch);
+        let wave = -cos(6.2831853 * at.y / look.cell.y * count) * seen;
+        // A bright line of a tube is wider.
+        lines = 1.0 + wave * look.scanlines * mix(0.9, 0.5, light(c));
+    }
+    c *= lines;
+
+    var around = vec3f(0.0);
+    if (look.glow > 0.0 || look.grain > 0.0) { around = smoothed(second, place); }
+    if (look.glow > 0.0) {
+        let glow = (around * 1.1 + smoothed(before, place) * 0.8) * look.glow;
+        let lit = max(glow, vec3f(0.0)) * mix(lines, 1.0, 0.5);
+        c += lit * max(1.0 - c, vec3f(0.0));
+        c *= 1.0 + min(glow, vec3f(0.0)) / max(look.ground, vec3f(0.01)) * 0.5;
+    }
+
+    var v = encode(c);
+    if (look.grain > 0.0) {
+        // Pixels for a grain. Several grains in one pixel are paler, but not as much as they would be: they must show.
+        let size = long / GRAINS / max(look.span.x, look.span.y);
+        let tone = light(v);
+        let near = light(encode(look.ground + around));
+        let middle = mix(tone * (1.0 - tone), near * (1.0 - near), 0.5) * 4.0;
+        let grain = grains(at / long * GRAINS, u32(look.frame)) * sqrt(min(size, 1.0));
+        v += grain * look.grain * mix(0.25, 1.1, middle);
+    }
+    // Wide soft light has fewer steps than a screen shows as bands.
+    v += (turn(vec2i(p.xy)) - 0.5) / 255.0;
+    return vec4f(clamp(v, vec3f(0.0), vec3f(1.0)), 1.0);
 }
 
 // `paint` without the ground, with straight alpha. Programs mix in sRGB, not in light, so the alpha is not the coverage

@@ -76,9 +76,16 @@ impl App {
             }
             None => studio.get_line(),
         });
+        let effects = studio.get_effects();
         studio.set_export_note(
             match format {
                 Format::Png => "",
+                Format::Html if effects => {
+                    "Opens in any browser, without the effects. Another computer may show another font."
+                }
+                Format::Text if effects => {
+                    "Only the characters, no colours or effects. They line up in a font for code."
+                }
                 Format::Html => "Opens in any browser. Another computer may show another font.",
                 Format::Text => "Only the characters, no colours. They line up in a font for code.",
                 Format::Mp4 if sound => "Plays everywhere, with its sound.",

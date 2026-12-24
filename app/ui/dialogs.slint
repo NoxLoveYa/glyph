@@ -101,7 +101,7 @@ export component ExportDialog inherits Dialog {
             if root.png: SettingRow {
                 width: 100%;
                 title: "Transparent background";
-                text: "Only the characters are saved";
+                text: Studio.effects ? "Only the characters, without effects" : "Only the characters are saved";
 
                 Switch {
                     name: "Transparent background";

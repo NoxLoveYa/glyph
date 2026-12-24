@@ -60,7 +60,9 @@ pub enum Saved { Whole, Silent, Cancelled }             // Silent: saved, the so
 
 // look
 pub struct Look { /* ... */ pub dithering: f32,         // 0..=1, 0.8 unless set
-                  pub ink: Ink }
+                  pub ink: Ink,
+                  pub glow: f32, pub scanlines: f32, pub grain: f32, pub shift: f32 }    // effects, 0..=1, 0 unless set
+impl Look { pub fn has_effects(&self) -> bool; pub fn without_effects(&self) -> Self; }
 pub enum Style { Shading, Shape, Edges, Dots, Blocks }
 impl Style { pub fn uses_font(self) -> bool; }          // whether font, line_height and characters change anything
 pub enum Ink { Picture, One([u8; 3]),
@@ -98,8 +100,9 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
                 pub fn set_atlas(&mut self, atlas: &Atlas);
                 pub fn draw(&mut self, look: &Look, grid: Grid) -> wgpu::Texture;       // Rgba8Unorm, sRGB values
                 pub fn draw_next(&mut self, look: &Look, grid: Grid) -> wgpu::Texture;  // the next frame of a video
+                pub fn shown(&self, size: (u32, u32)) -> wgpu::Texture;     // the last drawing, smaller, for a look with effects
                 pub fn original(&self, look: &Look, size: (u32, u32)) -> wgpu::Texture;  // the picture, on the ground colour
-                pub fn read(&self) -> Frame;            // the last drawing
+                pub fn read(&self) -> Frame;            // the last drawing, with its effects; the next three are without
                 pub fn read_transparent(&self) -> Frame;                 // only the characters opaque, straight alpha
                 pub fn text(&self) -> String;                            // the last drawing as lines of characters
                 pub fn html(&self, look: &Look, grid: Grid) -> String; } // as a page of its own, look and grid as drawn
@@ -132,6 +135,15 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - With the colours of the picture a dot has its colour, and a block the one that looks like the picture's over the ground.
   A colour of `Nearest` is one of the two whose mix comes nearest in Oklab, where a coarse mix counts against them; it
   holds in `draw_next` as characters do.
+- Effects are laid over the finished drawing by one pass (`finish`) that takes the place of `paint`; with all four at 0
+  `paint` runs as if there were none. They never change which characters are chosen, and moving one lets go of no character
+  that `draw_next` holds. Text, web page and transparent PNG are saved without them, and the dialog says so.
+- Effects are sized by the cell or the picture, never by pixels, so an export looks like the preview. A cell has a whole
+  number of scanlines, or they would beat with the rows; they fade out below 4 pixels for a line and are gone at 2.4. What is
+  shown smaller than it is drawn has its effects made at the shown size (`shown`), or shrinking would give stripes.
+- Glow is light added in linear light, blurred at a reduced size, near and wide; bright cells shed far more than dark ones. On
+  a light ground there is hardly any. The last step of `finish` is a little noise against bands.
+- Grain has another pattern for each `set_picture`: it moves in a video, and a still picture or a paused video holds still.
 - The page of `html` has dots and blocks in Cascadia Mono (in Windows 11), each a little over the next: at any zoom soft
   edges would leave lines between them. In a font without them their widths differ, and lines go ragged.
 - The controls hold all of a look but its font, which is in `State::font`. Colours that are in no palette are shown as

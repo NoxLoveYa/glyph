@@ -150,6 +150,12 @@ export global Studio {
     in property <image> palette-strip;
     in property <[MenuRow]> palettes;
     in-out property <color> ground: #0c0b0a;
+    // Laid over the finished drawing, 0 to 1.
+    in-out property <float> glow;
+    in-out property <float> scanlines;
+    in-out property <float> grain;
+    in-out property <float> shift;
+    out property <bool> effects: self.glow > 0 || self.scanlines > 0 || self.grain > 0 || self.shift > 0;
 
     // Of a second, as long as the whole needs: "0:07.3", "0:01:05".
     pure callback time(float, float) -> string;
