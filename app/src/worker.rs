@@ -108,7 +108,7 @@ pub struct Shown {
     /// To compare with, if that is wanted: of the same frame and as large.
     pub original: Option<wgpu::Texture>,
     pub grid: Grid,
-    /// Below 1 where the drawing is larger than the stage.
+    /// Below 1 where the texture is larger than the stage.
     pub scale: f32,
     /// What fits, whether or not it is what is shown.
     pub fitting_cell: u32,
@@ -400,7 +400,10 @@ impl Worker {
         });
         let grid = Grid::new(picture, columns.max(1), aspect.ok()?, width);
         gpu.cards.set_atlas(&self.fonts.atlas(&look, (grid.cell_width, grid.cell_height)).ok()?);
-        let drawn = gpu.cards.draw(&look, grid);
+        let mut drawn = gpu.cards.draw(&look, grid);
+        if look.has_effects() {
+            drawn = gpu.cards.shown((drawn.width() / CARD_TIMES, drawn.height() / CARD_TIMES));
+        }
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         Some(drawn)
     }
@@ -424,25 +427,34 @@ impl Worker {
             Some(cell) => largest(picture, look.columns, aspect, ((cell * look.columns).min(MOST), MOST)),
             None => filling(picture, fitting, aspect, view.stage),
         };
-        let drawn = if view.original {
-            Ok(self.gpu.as_ref()?.drawer.renderer.original(look, grid.size()))
-        } else {
-            self.gpu.as_mut()?.drawer.draw(&self.fonts, look, grid, self.next)
+        let part = |room: u32, size: u32| room as f32 / size as f32;
+        let mut size = grid.size();
+        let mut scale = match view.cell {
+            Some(_) => 1.0,
+            None => part(view.stage.0, size.0).min(part(view.stage.1, size.1)).min(1.0),
         };
-        let original = view.compare.then(|| self.gpu.as_ref()?.drawer.renderer.original(look, grid.size()).into());
+        let drawer = &mut self.gpu.as_mut()?.drawer;
+        let drawn = if view.original {
+            Ok(drawer.renderer.original(look, size))
+        } else {
+            drawer.draw(&self.fonts, look, grid, self.next).map(|drawn| {
+                if scale == 1.0 || !look.has_effects() {
+                    return drawn;
+                }
+                size = ((size.0 as f32 * scale).round() as u32, (size.1 as f32 * scale).round() as u32);
+                scale = 1.0;
+                drawer.renderer.shown(size)
+            })
+        };
+        let original = view.compare.then(|| drawer.renderer.original(look, size));
         // Waiting for the GPU here is what keeps a fast drag from piling up drawings.
         let _ = self.gpu.as_ref()?.device.poll(wgpu::PollType::wait_indefinitely());
-        let part = |room: u32, size: u32| room as f32 / size as f32;
-        let (width, height) = grid.size();
         let (id, seconds) = self.opened.as_ref().map(|opened| (opened.id, opened.seconds))?;
         Some(drawn.map(|texture| Shown {
             texture,
-            original: original.flatten(),
+            original,
             grid,
-            scale: match view.cell {
-                Some(_) => 1.0,
-                None => part(view.stage.0, width).min(part(view.stage.1, height)).min(1.0),
-            },
+            scale,
             fitting_cell: fitting.cell_width,
             font: look.font.clone(),
             stage: view.stage,

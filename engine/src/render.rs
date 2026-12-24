@@ -25,6 +25,14 @@ const SOURCE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// By how much a new character must fit better than the one a cell has, for `draw_next`: a part of the way from no ink
 /// to the fullest.
 const MARGIN: f32 = 0.02;
+/// Pixels across a cell in the texture for the light close to the characters, and its reach in them.
+const NEAR: f32 = 4.0;
+const NEAR_REACH: f32 = 1.3;
+/// The reach of the wide light: a part of the picture's longer side, but at least so many cells; and in pixels of its
+/// texture, which is made as large as that needs.
+const FAR: f32 = 0.022;
+const FAR_CELLS: f32 = 1.2;
+const FAR_REACH: f32 = 4.0;
 
 pub struct Renderer {
     device: wgpu::Device,
@@ -35,6 +43,9 @@ pub struct Renderer {
     detail: wgpu::RenderPipeline,
     choose: wgpu::RenderPipeline,
     paint: wgpu::RenderPipeline,
+    shed: wgpu::RenderPipeline,
+    blur: wgpu::RenderPipeline,
+    finish: wgpu::RenderPipeline,
     original: wgpu::RenderPipeline,
     clear: wgpu::RenderPipeline,
     /// The picture, then each half as large as the one before.
@@ -43,6 +54,11 @@ pub struct Renderer {
     glyphs: wgpu::Buffer,
     atlas: wgpu::TextureView,
     noise: wgpu::TextureView,
+    between: wgpu::Sampler,
+    /// Pictures so far: the grain of each is another one, and that of one picture holds still.
+    pictures: u16,
+    /// The light close to the characters of the last drawing, and the wide one.
+    lights: [wgpu::TextureView; 2],
     /// A character and its colour for each cell of the last drawing.
     cells: wgpu::Texture,
     drawing: wgpu::Texture,
@@ -54,7 +70,7 @@ pub struct Renderer {
 
 /// `Settings` of the shader. All of it is `f32`, so nothing has to be aligned but by the order.
 #[derive(Clone, Copy)]
-struct Settings([f32; 28 + 4 * MOST_COLOURS]);
+struct Settings([f32; 36 + 4 * MOST_COLOURS]);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -78,6 +94,11 @@ impl Settings {
 
     fn margin(mut self, margin: f32) -> Self {
         self.0[7] = margin;
+        self
+    }
+
+    fn span(mut self, span: (f32, f32)) -> Self {
+        (self.0[26], self.0[27]) = span;
         self
     }
 
@@ -135,7 +156,7 @@ impl Renderer {
             min_binding_size: None,
         };
         let image = |view_dimension| wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension,
             multisampled: false,
         };
@@ -149,6 +170,7 @@ impl Renderer {
                 entry(4, image(wgpu::TextureViewDimension::D2Array)),
                 entry(5, image(wgpu::TextureViewDimension::D2)),
                 entry(6, image(wgpu::TextureViewDimension::D2)),
+                entry(7, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
             ],
         });
         let pipelines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -189,6 +211,9 @@ impl Renderer {
             detail: pipeline("detail", LIGHT),
             choose: pipeline("choose", COLOUR),
             paint: pipeline("paint", COLOUR),
+            shed: pipeline("shed", LIGHT),
+            blur: pipeline("blur", LIGHT),
+            finish: pipeline("finish", COLOUR),
             original: pipeline("original", COLOUR),
             clear: pipeline("clear", COLOUR),
             layout,
@@ -202,6 +227,13 @@ impl Renderer {
             }),
             atlas: view(&empty),
             noise: view(&noise),
+            between: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            pictures: 0,
+            lights: [view(&empty), view(&empty)],
             cells: empty.clone(),
             drawing: empty,
             painted: Settings::default(),
@@ -220,6 +252,7 @@ impl Renderer {
 
     /// At most as large as the device takes: 8192 a side everywhere.
     pub fn set_picture(&mut self, frame: &Frame) {
+        self.pictures = self.pictures.wrapping_add(1);
         let mut size = (frame.width, frame.height);
         let whole = self.picture[0].texture();
         // The frames of a video are of one size: they go into the textures of the one before.
@@ -281,9 +314,9 @@ impl Renderer {
     }
 
     /// `draw` for the next frame of a video: a cell keeps its character until another fits clearly better, so that
-    /// noise doesn't make it flicker. The same as `draw` after another grid, atlas or look.
+    /// noise doesn't make it flicker. The same as `draw` after another grid, atlas or look, whatever the effects.
     pub fn draw_next(&mut self, look: &Look, grid: Grid) -> wgpu::Texture {
-        let steady = self.drawn.take().is_some_and(|(of, on)| of == *look && on == grid);
+        let steady = self.drawn.take().is_some_and(|(of, on)| of == look.without_effects() && on == grid);
         let limit = self.device.limits().max_texture_dimension_2d;
         // Not by the cells' pixels: those cut the drawing below, and must not change which characters it has.
         let cells = (grid.columns.min(limit / PER_CELL.0), grid.rows.min(limit / PER_CELL.1));
@@ -313,10 +346,68 @@ impl Renderer {
         self.pass(&self.choose, choosing, &[&view(&samples), &view(&edges), &view(&before)], &self.cells);
         let size = ((cells.0 * grid.cell_width).min(limit), (cells.1 * grid.cell_height).min(limit));
         self.drawing = texture(&self.device, size, COLOUR);
-        self.pass(&self.paint, settings, &[&view(&self.cells)], &self.drawing);
         self.painted = settings;
-        self.drawn = Some((look.clone(), grid));
+        if look.has_effects() {
+            self.light(look, grid);
+            self.finish(&self.drawing);
+        } else {
+            self.pass(&self.paint, settings, &[&view(&self.cells)], &self.drawing);
+        }
+        self.drawn = Some((look.without_effects(), grid));
         self.drawing.clone()
+    }
+
+    /// The light around the characters, in textures that go by the cells and the picture and never by the pixels of the
+    /// drawing: so it is the same in a drawing of any size, and small in a large one.
+    fn light(&mut self, look: &Look, grid: Grid) {
+        if look.glow <= 0.0 && look.grain <= 0.0 {
+            return;
+        }
+        let limit = self.device.limits().max_texture_dimension_2d as f32;
+        let sized = |width: f32, height: f32| {
+            texture(
+                &self.device,
+                (width.round().clamp(1.0, limit) as u32, height.round().clamp(1.0, limit) as u32),
+                LIGHT,
+            )
+        };
+        let blurred = |from: wgpu::Texture, reach: f32| {
+            [(reach, 0.0), (0.0, reach)].into_iter().fold(from, |from, way| {
+                let to = sized(from.width() as f32, from.height() as f32);
+                self.pass(&self.blur, self.painted.span(way), &[&view(&from)], &to);
+                to
+            })
+        };
+        let (columns, rows) = (self.cells.width() as f32, self.cells.height() as f32);
+        let light = sized(columns * NEAR, rows * (grid.aspect * NEAR).clamp(1.0, PER_CELL.1 as f32).round());
+        self.pass(&self.shed, self.painted.size((light.width(), light.height())), &[&view(&self.cells)], &light);
+        // In widths of a cell.
+        let long = columns.max(rows * grid.aspect);
+        let pixels = FAR_REACH / (long * FAR).max(FAR_CELLS);
+        let far = sized(columns * pixels, rows * grid.aspect * pixels);
+        self.pass(
+            &self.average,
+            self.painted.size((far.width(), far.height())).straight(false),
+            &[&view(&light)],
+            &far,
+        );
+        self.lights = [view(&blurred(light, NEAR_REACH)), view(&blurred(far, FAR_REACH))];
+    }
+
+    /// Draws the cells with the effects.
+    fn finish(&self, target: &wgpu::Texture) {
+        let part = |whole: u32, of: u32| whole as f32 / of as f32;
+        let span = (part(self.drawing.width(), target.width()), part(self.drawing.height(), target.height()));
+        let inputs = [&view(&self.cells), &self.lights[0], &self.lights[1]];
+        self.pass(&self.finish, self.painted.span(span), &inputs, target);
+    }
+
+    /// The last drawing, which has effects, for a place where it is shown smaller: shrunk by the screen its scanlines
+    /// would beat with the pixels.
+    pub fn shown(&self, size: (u32, u32)) -> wgpu::Texture {
+        let target = texture(&self.device, (size.0.max(1), size.1.max(1)), COLOUR);
+        self.finish(&target);
+        target
     }
 
     /// The picture as it is, at the size of a drawing.
@@ -367,7 +458,7 @@ impl Renderer {
         };
         let place = |c| self.characters.iter().position(|&other| other == c).map_or(-1.0, |i| i as f32);
         let mut settings = Settings::default();
-        settings.0[..28].copy_from_slice(&[
+        settings.0[..33].copy_from_slice(&[
             grid.columns as f32,
             grid.rows as f32,
             grid.cell_width as f32,
@@ -402,8 +493,13 @@ impl Renderer {
             grid.aspect,
             0.0,
             0.0,
+            look.glow.clamp(0.0, 1.0),
+            look.scanlines.clamp(0.0, 1.0),
+            look.grain.clamp(0.0, 1.0),
+            look.shift.clamp(0.0, 1.0),
+            f32::from(self.pictures),
         ]);
-        for (to, colour) in settings.0[28..].as_chunks_mut::<4>().0.iter_mut().zip(colours) {
+        for (to, colour) in settings.0[36..].as_chunks_mut::<4>().0.iter_mut().zip(colours) {
             to[..3].copy_from_slice(&colour.map(linear));
         }
         settings.ground(look.ground)
@@ -438,6 +534,7 @@ impl Renderer {
             wgpu::BindingResource::TextureView(&self.atlas),
             wgpu::BindingResource::TextureView(inputs.get(2).unwrap_or(&inputs[0])),
             wgpu::BindingResource::TextureView(&self.noise),
+            wgpu::BindingResource::Sampler(&self.between),
         ];
         let entries: Vec<_> =
             (0..).zip(resources).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect();
@@ -873,6 +970,28 @@ mod tests {
             let gaps = empty > 0 || style == Style::Blocks;
             assert!(gaps && soft > 0 && full > 0, "{style:?}: {empty} {soft} {full}");
         }
+    }
+
+    #[test]
+    fn effects_change_only_the_finished_drawing() {
+        let mut renderer = renderer(" .:-=+*#%@");
+        let frames: Vec<_> = (0..2).map(|n| noisy(n, (100, 130, 12, 0.5))).collect();
+        let plain = look(Style::Shading);
+        let effects = Look { glow: 0.6, scanlines: 0.6, grain: 0.6, shift: 0.6, ..plain.clone() };
+        let grid = grid(60, 20);
+        let mut drawn = |looks: [&Look; 2]| {
+            renderer.set_picture(&frames[0]);
+            renderer.draw(looks[0], grid);
+            renderer.set_picture(&frames[1]);
+            renderer.draw_next(looks[1], grid);
+            let page = renderer.html(looks[1], grid);
+            (renderer.read(), (renderer.text(), page, renderer.read_transparent()))
+        };
+        let (before, characters) = drawn([&plain, &plain]);
+        let (with, same) = drawn([&plain, &effects]);
+        assert!(same == characters, "another effect lets go of no character either");
+        assert_ne!(with, before);
+        assert!(drawn([&effects, &plain]) == (before, characters), "none of them leaves anything behind");
     }
 
     #[test]
