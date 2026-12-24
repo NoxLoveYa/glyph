@@ -7,6 +7,7 @@ use engine::media::{Clip, Saved, cameras, probe};
 use super::*;
 use crate::{
     Kind,
+    export::Size,
     play::{self, Lens, Live, Player, Reel, Slot, Told},
     save::{Job, Order, Progress},
 };
@@ -326,29 +327,29 @@ impl App {
 
     // Saving and recording.
 
-    /// The name to propose for a video of what is shown now, if it can be saved now.
-    pub fn movie_name(&self, end: &str) -> Option<(PathBuf, String)> {
+    /// The name to propose for a recording, if one can start now.
+    pub fn recording_name(&self, end: &str) -> Option<(PathBuf, String)> {
         let state = self.state();
-        if state.moving.job.is_some() || state.moving.player.is_none() {
+        if state.moving.job.is_some() || state.moving.lens.is_none() {
             return None;
-        }
-        if state.moving.lens.is_none() {
-            drop(state);
-            return self.export_name(end);
         }
         let folder = state.left.folder.clone().unwrap_or_default();
         let name = save::free(&folder, "Camera", end);
         Some((folder, name))
     }
 
-    pub fn save_video(&self, path: PathBuf) {
+    pub(super) fn has_sound(&self) -> bool {
+        self.state().moving.clip.as_ref().is_some_and(|clip| clip.sound)
+    }
+
+    pub fn save_video(&self, path: PathBuf, size: Size) {
         let order = {
             let state = self.state();
             let (Some(player), Some(clip)) = (&state.moving.player, &state.moving.clip) else { return };
             let (part, most) = player.set(|wanted| (wanted.part, wanted.most));
             Order { source: state.file.clone(), clip: clip.clone(), part, most }
         };
-        if let Some(job) = self.start_job(path, false) {
+        if let Some(job) = self.start_job(path, size, false) {
             self.progress(&Progress::Saving(Some(0.0), None));
             self.send(Command::Save(order, job));
         }
@@ -359,7 +360,7 @@ impl App {
         if self.state().moving.lens.is_none() {
             return;
         }
-        if let Some(job) = self.start_job(path, true) {
+        if let Some(job) = self.start_job(path, Size::Medium, true) {
             let (sender, frames) = sync_channel(WAITING);
             self.progress(&Progress::Recorded(0.0));
             self.send(Command::Record(frames, job));
@@ -367,12 +368,12 @@ impl App {
         }
     }
 
-    fn start_job(&self, path: PathBuf, recording: bool) -> Option<Arc<Job>> {
+    fn start_job(&self, path: PathBuf, size: Size, recording: bool) -> Option<Arc<Job>> {
         let mut state = self.state();
         if state.moving.job.is_some() {
             return None;
         }
-        let job = Job::new(path, recording);
+        let job = Job::new(path, size, recording);
         state.moving.job = Some(job.clone());
         drop(state);
         self.with(|studio| {

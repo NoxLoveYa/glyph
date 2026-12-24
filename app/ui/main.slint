@@ -1,7 +1,7 @@
 import {
     AppWindow, Bar, Button, ButtonKind, CardMenu, FocusMode, Frame, H2, Icon, Icons, Label, MenuButton, MenuRow, Shell, Soft, Tokens, Words
 } from "@nuk/nuk.slint";
-import { CameraDialog, CloseDialog, KeySheet, NameDialog } from "dialogs.slint";
+import { CameraDialog, CloseDialog, ExportDialog, KeySheet, NameDialog } from "dialogs.slint";
 import { Glyphs, Tool } from "parts.slint";
 import { Saving } from "player.slint";
 import { StartScreen } from "start.slint";
@@ -132,28 +132,13 @@ export component MainWindow inherits AppWindow {
 
             if Studio.open && Studio.saving: Saving { }
 
-            if Studio.open && Studio.kind == Kind.video && !Studio.saving: MenuButton {
-                text: "Export";
-                kind: ButtonKind.main;
-                small: true;
-                align-right: true;
-                rows: [
-                    { text: "MP4 video", sub: "With its sound", icon: Glyphs.film, keys: "Ctrl+S" },
-                    { text: "GIF", sub: "Without sound, for short ones", icon: Glyphs.loop },
-                    { text: "This frame", sub: "As a PNG picture", icon: Icons.presets }
-                ];
-                picked(i) => {
-                    if (i == 2) { Studio.export-picture(); } else { Studio.save-video(i == 0 ? "mp4" : "gif"); }
-                }
-            }
-
-            if Studio.open && Studio.kind == Kind.picture && !Studio.saving: Button {
+            if Studio.open && Studio.kind != Kind.camera && !Studio.saving: Button {
                 text: Studio.exporting ? "Exporting" : "Export";
-                tip: "Save as a PNG picture (Ctrl+S)";
+                tip: "Save it (Ctrl+S)";
                 kind: ButtonKind.main;
                 small: true;
                 enabled: !Studio.exporting;
-                clicked => { Studio.export-picture(); }
+                clicked => { Studio.ask-export(); }
             }
 
             if Studio.open: Rectangle { width: 8px; }
@@ -241,5 +226,6 @@ export component MainWindow inherits AppWindow {
     NameDialog { }
     CameraDialog { }
     CloseDialog { }
+    ExportDialog { }
     KeySheet { }
 }

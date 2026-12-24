@@ -10,7 +10,7 @@ use std::{
 use engine::look::Look;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::settings::Settings;
+use crate::{export::Choices, settings::Settings};
 
 /// `settings.json`: how the window was left.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,7 @@ pub struct Left {
     pub play_once: bool,
     /// The name of the camera used last.
     pub camera: Option<String>,
+    pub export: Choices,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]

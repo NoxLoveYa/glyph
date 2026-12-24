@@ -31,6 +31,7 @@ use crate::{
 };
 use video::{Found, Moving, card, look_at};
 
+mod export;
 mod video;
 
 /// How many drawings the window got, for `shots.rs`.
@@ -72,6 +73,8 @@ struct State {
     unsaved: bool,
     save_due: bool,
     history: History,
+    /// The size of the picture as it was opened.
+    size: (u32, u32),
     /// The user's own come first.
     looks: Vec<Named>,
     /// The size of their cards in pixels.
@@ -128,6 +131,7 @@ impl App {
                 unsaved: false,
                 save_due: false,
                 history: History::new(left.settings.clone()),
+                size: (1, 1),
                 looks: own.into_iter().chain(looks::built_in()).collect(),
                 card: (0, 0),
                 font: left.settings.look.font.clone(),
@@ -267,6 +271,7 @@ impl App {
             let mut state = self.state();
             state.choose_columns = true;
             state.turn = turn;
+            state.size = size;
             state.history.forget_turns(turn);
             if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
                 state.left.folder = Some(folder.into());
@@ -629,28 +634,6 @@ impl App {
                 self.send(command);
             }
         });
-    }
-
-    /// The name to propose for the exported file, if there is something to export now.
-    pub fn export_name(&self, end: &str) -> Option<(PathBuf, String)> {
-        let window = self.window.upgrade()?;
-        let studio = Studio::get(&window);
-        let state = self.state();
-        let stem = state.file.file_stem()?.to_string_lossy().into_owned();
-        let folder = state.file.parent().filter(|folder| !folder.as_os_str().is_empty()).map(Path::to_path_buf);
-        (studio.get_open() && !studio.get_exporting()).then(|| match folder {
-            Some(folder) => (folder, format!("{stem} glyph.{end}")),
-            None => {
-                let folder = state.left.folder.clone().unwrap_or_default();
-                let name = save::free(&folder, &format!("{stem} glyph"), end);
-                (folder, name)
-            }
-        })
-    }
-
-    pub fn export(&self, path: PathBuf) {
-        self.with(|studio| studio.set_exporting(true));
-        self.send(Command::Export(path));
     }
 
     // What is remembered.

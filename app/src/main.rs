@@ -11,6 +11,7 @@ use slint::{CloseRequestResponse, ComponentHandle, GraphicsAPI, RenderingState, 
 use app::App;
 
 mod app;
+mod export;
 mod looks;
 mod play;
 mod save;
@@ -124,17 +125,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dialog = |d: rfd::AsyncFileDialog| d.add_filter("Fonts", &["ttf", "otf", "ttc", "otc"]);
         ask(&over, &to, dialog, Asked::Open, |app, path| app.open_font(path));
     });
+    let to = app.clone();
+    studio.on_ask_export(move || to.ask_export());
+    let to = app.clone();
+    window.global::<Shell>().on_save(move || to.ask_export());
+    let to = app.clone();
+    studio.on_pick_format(move |i| to.pick_format(i as usize));
+    let to = app.clone();
+    studio.on_pick_export_size(move |i| to.pick_size(i as usize));
+    let to = app.clone();
+    studio.on_set_export_transparent(move |on| to.set_transparent(on));
     let (to, over) = (app.clone(), window.as_weak());
-    let picture = move || {
-        let Some((folder, name)) = to.export_name("png") else { return };
-        ask(&over, &to, |d| to_save(d, "png", &folder, &name), Asked::Save, |app, path| app.export(path));
-    };
-    studio.on_export_picture(picture.clone());
-    let over = window.as_weak();
-    window.global::<Shell>().on_save(move || match over.unwrap().global::<Studio>().get_kind() {
-        Kind::Picture => picture(),
-        Kind::Video => over.unwrap().global::<Studio>().invoke_save_video("mp4".into()),
-        Kind::Camera => {}
+    studio.on_export(move || {
+        let Some((folder, name, end)) = to.export_name() else { return };
+        ask(&over, &to, |d| to_save(d, end, &folder, &name), Asked::Save, |app, path| app.export(path));
     });
 
     let (to, over) = (app.clone(), window.as_weak());
@@ -195,21 +199,19 @@ fn connect_video(window: &MainWindow, app: &Arc<App>) {
     studio.on_cancel_saving(move || to.cancel_job());
     let to = app.clone();
     studio.on_close_anyway(move || to.close_anyway());
-    let movie = |then: fn(&Arc<App>, PathBuf)| {
-        let (to, over) = (app.clone(), window.as_weak());
-        move |end: slint::SharedString| {
-            let Some((folder, name)) = to.movie_name(&end) else { return };
-            ask(&over, &to, |d| to_save(d, &end, &folder, &name), Asked::Save, then);
-        }
-    };
-    studio.on_save_video(movie(|app, path| app.save_video(path)));
-    studio.on_record(movie(|app, path| app.record(path)));
+    let (to, over) = (app.clone(), window.as_weak());
+    studio.on_record(move |end| {
+        let Some((folder, name)) = to.recording_name(&end) else { return };
+        ask(&over, &to, |d| to_save(d, &end, &folder, &name), Asked::Save, |app, path| app.record(path));
+    });
 }
 
 fn to_save(dialog: rfd::AsyncFileDialog, end: &str, folder: &Path, name: &str) -> rfd::AsyncFileDialog {
     let kind = match end {
         "mp4" => "MP4 video",
         "gif" => "GIF",
+        "html" => "Web page",
+        "txt" => "Text file",
         _ => "PNG picture",
     };
     dialog.add_filter(kind, &[end]).set_directory(folder).set_file_name(name)

@@ -14,21 +14,19 @@ use std::{
 use engine::{
     Error, Frame,
     font::Fonts,
+    grid::Grid,
     look::Look,
     media::{Canceller, Clip, Movie, Saved, Video},
 };
 use slint::wgpu_30::wgpu;
 
 use crate::{
+    export::{self, Format, Size},
     settings::Turn,
-    worker::{Drawer, EXPORTED_CELL, exported, largest, turned},
+    worker::{Drawer, largest, turned},
 };
 
-/// Players show nothing larger than 4K, and not all of them that.
-const MOST: u32 = 3840;
-/// A GIF: its width, pixels across for a character at least, and the most frames in a second.
-const GIF: u32 = 960;
-const GIF_CELL: u32 = 6;
+/// The most frames in a second of a GIF.
 const GIF_RATE: (u32, u32) = (25, 1);
 const RECORDED_RATE: (u32, u32) = (30, 1);
 /// Frames that wait between two threads.
@@ -48,6 +46,7 @@ pub struct Tools {
 /// A video that is being made.
 pub struct Job {
     pub path: PathBuf,
+    size: Size,
     /// Of a camera, so there is no second chance.
     pub recording: bool,
     /// How it is drawn. A recording follows it.
@@ -57,9 +56,9 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn new(path: PathBuf, recording: bool) -> Arc<Self> {
+    pub fn new(path: PathBuf, size: Size, recording: bool) -> Arc<Self> {
         let cancelled = AtomicBool::new(false);
-        Arc::new(Self { path, recording, view: Mutex::default(), cancelled, cancellers: Mutex::default() })
+        Arc::new(Self { path, size, recording, view: Mutex::default(), cancelled, cancellers: Mutex::default() })
     }
 
     pub fn cancel(&self) {
@@ -81,6 +80,12 @@ impl Job {
 
     fn gif(&self) -> bool {
         self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))
+    }
+
+    fn grid(&self, tools: &Tools, look: &Look, picture: (u32, u32)) -> Result<Grid, Error> {
+        let aspect = tools.fonts.aspect(&look.font, look.line_height)?;
+        let format = if self.gif() { Format::Gif } else { Format::Mp4 };
+        Ok(export::grid(format, self.size, picture, look.columns, aspect))
     }
 }
 
@@ -119,7 +124,7 @@ pub fn save(tools: &Tools, order: &Order, job: &Job, tell: &(impl Fn(Progress) +
 
     let size = turn.size((clip.width, clip.height));
     let mut drawer = Drawer::new(&tools.device, &tools.queue);
-    let grid = grid(tools, &look, size, job.gif())?;
+    let grid = job.grid(tools, &look, size)?;
     let sound = (clip.sound && !job.gif()).then_some((order.source.as_path(), from));
     let mut movie = Movie::create(&job.path, grid.size(), clip.rate, sound)?;
     job.cancels(movie.canceller());
@@ -183,7 +188,7 @@ pub fn record(
 ) -> Result<Saved, Error> {
     let Ok((seconds, mut frame)) = frames.recv() else { return Ok(Saved::Cancelled) };
     let (look, turn) = job.view();
-    let size = grid(tools, &look, turn.size((frame.width, frame.height)), job.gif())?.size();
+    let size = job.grid(tools, &look, turn.size((frame.width, frame.height)))?.size();
     let rate = if job.gif() { GIF_RATE } else { RECORDED_RATE };
     let mut movie = Movie::create(&job.path, size, rate, None)?;
     job.cancels(movie.canceller());
@@ -231,16 +236,6 @@ impl Pace {
         self.written += times;
         times
     }
-}
-
-fn grid(tools: &Tools, look: &Look, picture: (u32, u32), gif: bool) -> Result<engine::grid::Grid, Error> {
-    let aspect = tools.fonts.aspect(&look.font, look.line_height)?;
-    Ok(if gif {
-        let most = GIF.max(look.columns * GIF_CELL);
-        largest(picture, look.columns, aspect, (most, most))
-    } else {
-        exported(picture, look.columns, aspect, EXPORTED_CELL, MOST)
-    })
 }
 
 /// In the middle of a frame of this size: another look has other cells, but a video keeps its size.

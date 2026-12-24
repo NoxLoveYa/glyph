@@ -34,6 +34,15 @@ export global Studio {
     in property <string> opening;
     in property <bool> exporting;
 
+    // The dialog that asks what to save. The formats and sizes by their place in its rows.
+    in-out property <bool> asking-export;
+    in property <int> export-format;
+    in property <int> export-size;
+    in property <bool> export-transparent;
+    // "1920 by 1080 pixels"
+    in property <string> export-pixels;
+    in property <string> export-note;
+
     // A video. All times are seconds.
     in property <bool> playing;
     in property <bool> looping;
@@ -131,9 +140,8 @@ export global Studio {
     callback open-camera();
     callback pick-camera(int);
     callback take-picture();
-    // Both ask where: "mp4" or "gif".
+    // Asks where: "mp4" or "gif".
     callback record(string);
-    callback save-video(string);
     callback stop-recording();
     callback cancel-saving();
     callback close-anyway();
@@ -164,7 +172,12 @@ export global Studio {
     callback zoom(int, float, float);
     callback pick-file();
     callback copy-text();
-    callback export-picture();
+    callback ask-export();
+    callback pick-format(int);
+    callback pick-export-size(int);
+    callback set-export-transparent(bool);
+    // Asks where, then saves.
+    callback export();
     callback pick-font(int);
     callback pick-font-file();
 

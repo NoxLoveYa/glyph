@@ -20,6 +20,7 @@ use engine::{
 use slint::wgpu_30::wgpu;
 
 use crate::{
+    export::{self, Format, Size},
     play::Slot,
     save::{self, Job, Order, Progress, Tools},
     settings::Turn,
@@ -33,9 +34,9 @@ const READABLE_COLUMNS: u32 = 200;
 /// Whole pixels leave this much of the stage empty before a drawing is made too large and shown smaller.
 const MOST_EMPTY: f32 = 0.1;
 const FEWEST_COLUMNS: u32 = 40;
-/// Pixels across for a character in an exported drawing, at least.
-pub const EXPORTED_CELL: u32 = 12;
-/// The longest side of a drawing on the clipboard, where it lies without compression.
+/// A drawing on the clipboard: pixels across for a character at least, and the longest side, as it lies there without
+/// compression.
+const COPIED_CELL: u32 = 12;
 const MOST_COPIED: u32 = 4096;
 /// A look is drawn larger than its card, where characters are too small to have a form of their own.
 const CARD_TIMES: u32 = 2;
@@ -53,7 +54,7 @@ pub enum Command {
     View(View),
     CopyText,
     CopyPicture,
-    Export(PathBuf),
+    Export(Export),
     /// Draws the picture in these looks on cards of this size, when there is nothing else to do.
     Cards(Vec<Look>, (u32, u32)),
     /// Draws the cards of the frame that is there now.
@@ -61,6 +62,19 @@ pub enum Command {
     Save(Order, Arc<Job>),
     /// The frames come with their seconds.
     Record(Receiver<(f64, Frame)>, Arc<Job>),
+}
+
+/// A file to make of the drawing.
+pub struct Export {
+    pub path: PathBuf,
+    pub format: Format,
+    pub size: Size,
+    pub transparent: bool,
+}
+
+enum Made {
+    Picture(Frame),
+    Text(String),
 }
 
 pub struct Opened {
@@ -238,15 +252,21 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                         tell(Event::Copied("picture", copied));
                     }
                 }
-                Command::Export(path) => match worker.export(MOST) {
-                    Some(Ok(frame)) => {
+                Command::Export(export) => match worker.export(&export) {
+                    Some(Ok(made)) => {
                         let tell = tell.clone();
                         std::thread::spawn(move || {
-                            let written = write_png(&path, &frame);
-                            tell(Event::Exported(path, written));
+                            let written = match made {
+                                Made::Picture(frame) => write_png(&export.path, &frame),
+                                Made::Text(text) => std::fs::write(&export.path, text).map_err(|e| Error {
+                                    message: "Glyph couldn't save the file. Check the free space on your disk.",
+                                    detail: e.to_string(),
+                                }),
+                            };
+                            tell(Event::Exported(export.path, written));
                         });
                     }
-                    Some(Err(e)) => tell(Event::Exported(path, Err(e))),
+                    Some(Err(e)) => tell(Event::Exported(export.path, Err(e))),
                     None => {}
                 },
             }
@@ -430,15 +450,33 @@ impl Worker {
     }
 
     fn copy_picture(&mut self) -> Option<Result<(), Error>> {
-        Some(self.export(MOST_COPIED)?.and_then(|Frame { width, height, rgba }| {
+        let grid = |picture: (u32, u32), columns, aspect| {
+            let width = picture.0.max(columns * COPIED_CELL).min(MOST_COPIED);
+            largest(picture, columns, aspect, (width, MOST_COPIED))
+        };
+        Some(self.draw(grid)?.and_then(|(drawn, ..)| {
+            let Frame { width, height, rgba } = drawn.read();
             let picture = arboard::ImageData { width: width as usize, height: height as usize, bytes: rgba.into() };
             let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_image(picture));
             copied.map_err(|e| Error { message: "Glyph couldn't copy the picture. Try again.", detail: e.to_string() })
         }))
     }
 
-    /// The drawing with its longest side at most `most`.
-    fn export(&mut self, most: u32) -> Option<Result<Frame, Error>> {
+    fn export(&mut self, Export { format, size, transparent, .. }: &Export) -> Option<Result<Made, Error>> {
+        let drawn = self.draw(|picture, columns, aspect| export::grid(*format, *size, picture, columns, aspect))?;
+        Some(drawn.map(|(drawn, look, grid)| match format {
+            Format::Html => Made::Text(drawn.html(&look, grid)),
+            Format::Text => Made::Text(drawn.text()),
+            _ if *transparent => Made::Picture(drawn.read_transparent()),
+            _ => Made::Picture(drawn.read()),
+        }))
+    }
+
+    /// Draws what is shown on a grid made for the size of the picture, the columns and the aspect of a cell.
+    fn draw(
+        &mut self,
+        grid: impl FnOnce((u32, u32), u32, f32) -> Grid,
+    ) -> Option<Result<(&Renderer, Look, Grid), Error>> {
         let look = self.view.clone()?.look;
         let picture = self.size()?;
         let aspect = match self.aspect(&look) {
@@ -446,9 +484,8 @@ impl Worker {
             Err(e) => return Some(Err(e)),
         };
         let drawer = &mut self.gpu.as_mut()?.drawer;
-        let drawn =
-            drawer.draw(&self.fonts, &look, exported(picture, look.columns, aspect, EXPORTED_CELL, most), false);
-        Some(drawn.map(|_| drawer.renderer.read()))
+        let grid = grid(picture, look.columns, aspect);
+        Some(drawer.draw(&self.fonts, &look, grid, false).map(|_| (&drawer.renderer, look, grid)))
     }
 
     fn size(&self) -> Option<(u32, u32)> {
@@ -523,12 +560,6 @@ pub fn largest(picture: (u32, u32), columns: u32, aspect: f32, room: (u32, u32))
         }
         width = (grid.cell_width - 1) * grid.columns;
     }
-}
-
-/// The grid of a drawing for a file: as wide as the picture, with characters at least `cell` pixels wide, and its longest
-/// side at most `most`.
-pub fn exported(picture: (u32, u32), columns: u32, aspect: f32, cell: u32, most: u32) -> Grid {
-    largest(picture, columns, aspect, (picture.0.max(columns * cell).min(most), most))
 }
 
 /// Cells a pixel wider than those that fit if these leave too much of the stage empty.
