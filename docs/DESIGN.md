@@ -13,6 +13,10 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `engine/src/font.rs` | The fonts there are, and `Atlas`: the characters of one font at one cell size |
 | `engine/src/render.rs`, `engine/src/shaders/` | `Renderer`: a `Frame`, an `Atlas` and a `Look` to a texture |
 | `app/` | The window. Only it knows Slint and the kit |
+| `app/src/worker.rs` | The one thread that has the fonts and the `Renderer`: views, export, copy |
+| `app/src/app.rs` | From the controls to a `View` for the worker, and back; zoom, fonts, messages |
+| `app/src/shots.rs` | Debug builds: photographs the window from inside, by the script named in `GLYPH_SHOTS` |
+| `app/ui/` | `studio.slint` the screen, `stage.slint` the drawing, `state.slint` what both sides share |
 
 ## Contract
 
@@ -37,6 +41,7 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
                 pub fn set_picture(&mut self, frame: &Frame);
                 pub fn set_atlas(&mut self, atlas: &Atlas);
                 pub fn draw(&mut self, look: &Look, grid: Grid) -> wgpu::Texture;       // Rgba8Unorm, sRGB values
+                pub fn original(&self, look: &Look, size: (u32, u32)) -> wgpu::Texture;  // the picture, on the ground colour
                 pub fn read(&self) -> Frame;            // the last drawing
                 pub fn text(&self) -> String; }         // the last drawing as lines of characters
 ```
@@ -45,6 +50,10 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 
 - Preview and export are the same `draw` with another `Grid`. An export never waits for the window: Slint draws nothing
   while other windows cover it, and it drops redraws asked for during a draw.
+- The renderer uses no compute: the limits of the device Slint makes have none.
+- Shape: where a cell is flat its ink alone decides, as in Shading; the more contrast in it, the more the place of the ink.
+- Fit shows the whole picture with the largest whole-pixel cells. Until the slider is touched, the columns are the most
+  (40 to 160) that keep cells of 4 pixels.
 - Light is mixed in linear light: a cell's brightness is the mean of its linear pixels.
 - Reading, atlases and saving run off the UI thread. An older result never replaces a newer one.
 - Files other people made are untrusted: sizes are checked before memory is taken, a name is an argument, never a shell line.
