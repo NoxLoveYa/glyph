@@ -14,7 +14,7 @@ use engine::{
     font::Fonts,
     grid::Grid,
     look::{Font, Look, Style},
-    media::{Saved, write_png},
+    media::{Saved, write_png, write_whole},
     render::Renderer,
 };
 use slint::wgpu_30::wgpu;
@@ -101,6 +101,8 @@ pub struct View {
     /// Both, to be compared.
     pub compare: bool,
     pub turn: Turn,
+    /// Counts the views sent so far, to tell what comes of an old one.
+    pub number: u64,
 }
 
 pub struct Shown {
@@ -118,6 +120,16 @@ pub struct Shown {
     /// Which of the things opened so far it is, and the second in it.
     pub id: u64,
     pub seconds: f64,
+    /// Which view it was drawn for.
+    pub view: u64,
+}
+
+/// A drawing that could not be made, and of what.
+pub struct Failed {
+    pub error: Error,
+    pub id: u64,
+    pub view: u64,
+    pub font: Font,
 }
 
 /// Has room for one drawing: a newer one takes the place of one the window has not come to yet.
@@ -126,7 +138,7 @@ pub type Showing = Arc<Mutex<Option<Shown>>>;
 pub enum Event {
     Fonts(Vec<String>),
     Shown(Showing),
-    NotShown(Error),
+    NotShown(Failed),
     Progress(Progress),
     /// A video or a recording came to its end, one way or another.
     Saved(PathBuf, Result<Saved, Error>),
@@ -257,13 +269,14 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                         tell(Event::Copied("picture", copied));
                     }
                 }
-                Command::Export(export) => match worker.export(&export) {
-                    Some(Ok(made)) => {
+                // One that can't start is told as well, or the window would stay busy with it.
+                Command::Export(export) => match worker.export(&export).unwrap_or_else(|| Err(nothing_drawn())) {
+                    Ok(made) => {
                         let tell = tell.clone();
                         std::thread::spawn(move || {
                             let written = match made {
                                 Made::Picture(frame) => write_png(&export.path, &frame),
-                                Made::Text(text) => std::fs::write(&export.path, text).map_err(|e| Error {
+                                Made::Text(text) => write_whole(&export.path, text.as_bytes()).map_err(|e| Error {
                                     message: "Glyph couldn't save the file. Check the free space on your disk.",
                                     detail: e.to_string(),
                                 }),
@@ -271,8 +284,7 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                             tell(Event::Exported(export.path, written));
                         });
                     }
-                    Some(Err(e)) => tell(Event::Exported(export.path, Err(e))),
-                    None => {}
+                    Err(e) => tell(Event::Exported(export.path, Err(e))),
                 },
             }
         }
@@ -294,6 +306,10 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
             worker.next_card(&tell);
         }
     }
+}
+
+fn nothing_drawn() -> Error {
+    Error { message: "Glyph couldn't save this, as nothing is drawn yet. Try again.", detail: "no view".into() }
 }
 
 /// The style only if it has an atlas of its own; font, characters, line height and the size of a cell.
@@ -408,14 +424,17 @@ impl Worker {
         Some(drawn)
     }
 
-    fn show(&mut self) -> Option<Result<Shown, Error>> {
+    fn show(&mut self) -> Option<Result<Shown, Failed>> {
         let picture = self.size()?;
+        let id = self.opened.as_ref()?.id;
         let view = self.view.as_mut()?;
         let choose = std::mem::take(&mut view.choose_columns);
         let mut view = view.clone();
+        let (number, font) = (view.number, view.look.font.clone());
+        let failed = move |error| Failed { error, id, view: number, font };
         let aspect = match self.aspect(&view.look) {
             Ok(aspect) => aspect,
-            Err(e) => return Some(Err(e)),
+            Err(e) => return Some(Err(failed(e))),
         };
         if choose {
             view.look.columns = readable_columns(picture, aspect, view.stage);
@@ -449,8 +468,8 @@ impl Worker {
         let original = view.compare.then(|| drawer.renderer.original(look, size));
         // Waiting for the GPU here is what keeps a fast drag from piling up drawings.
         let _ = self.gpu.as_ref()?.device.poll(wgpu::PollType::wait_indefinitely());
-        let (id, seconds) = self.opened.as_ref().map(|opened| (opened.id, opened.seconds))?;
-        Some(drawn.map(|texture| Shown {
+        let seconds = self.opened.as_ref()?.seconds;
+        Some(drawn.map_err(failed).map(|texture| Shown {
             texture,
             original,
             grid,
@@ -461,12 +480,18 @@ impl Worker {
             turn: view.turn,
             id,
             seconds,
+            view: number,
         }))
     }
 
     fn copy_text(&mut self) -> Option<Result<(), Error>> {
-        self.view.as_mut()?.original = false;
-        Some(self.show()?.and_then(|_| {
+        // The text is of the characters, also while the original is shown, which it stays.
+        let original = std::mem::replace(&mut self.view.as_mut()?.original, false);
+        let drawn = self.show();
+        if let Some(view) = &mut self.view {
+            view.original = original;
+        }
+        Some(drawn?.map_err(|failed| failed.error).and_then(|_| {
             let text = self.gpu.as_ref().map(|gpu| gpu.drawer.renderer.text()).unwrap_or_default();
             let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
             copied.map_err(|e| Error { message: "Glyph couldn't copy the text. Try again.", detail: e.to_string() })

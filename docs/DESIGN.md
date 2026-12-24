@@ -39,6 +39,7 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 // media
 pub fn read_picture(path: &Path, most: u32) -> Result<Frame, Error>;   // longest side at most `most`, upright
 pub fn write_png(path: &Path, frame: &Frame) -> Result<(), Error>;
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()>;        // beside, then renamed over what is there
 
 pub enum Program { Beside, Installed }                  // the FFmpeg next to the exe, or one on the PATH
 pub fn program() -> Option<Program>;                    // starts it to be sure, so not on the UI thread
@@ -89,7 +90,8 @@ impl Palette { pub fn ink(&self) -> Ink; }
 
 // grid: rows come from the exact aspect, not from the rounded cell
 pub struct Grid { pub columns: u32, pub rows: u32, pub cell_width: u32, pub cell_height: u32, pub aspect: f32 }
-impl Grid { pub fn new(picture: (u32, u32), columns: u32, aspect: f32, width: u32) -> Self; }
+impl Grid { pub fn new(picture: (u32, u32), columns: u32, aspect: f32, width: u32) -> Self;
+            pub fn columns_for(picture: (u32, u32), columns: u32, aspect: f32) -> u32; }   // those `new` takes
 
 // font
 pub struct Fonts;                                       // bundled and installed
@@ -161,12 +163,18 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   (`State::other_ground`).
 - Fit shows the whole picture with the largest whole-pixel cells; if they leave more than a tenth of the stage empty, with
   cells a pixel larger, shown smaller. `Look::columns` 0 means that Glyph chooses: 40 to 200, in cells of at least 4 pixels.
-  Full screen keeps the columns.
+  Full screen keeps the columns. A reset of Detail asks for a number again, and `columns` is 0 again for undo.
+- A grid can be drawn as it is, on any graphics card and in a video: at most 1365 rows (the samples of all cells lie in
+  one texture of 8192) and no taller than 3840 with cells a pixel wide. A very narrow picture gets fewer columns than
+  asked for (`Grid::columns_for`), whatever the size of a cell; Detail shows how many and says why. The look keeps what
+  was chosen.
 - A look is everything but the picture. How the picture is cropped and turned (`Turn`) belongs to the picture: it can be
   undone, but no look has it, and another file forgets it. The crop is kept as parts of the untouched file and cut before
   the turning, so everything after `turned` and `Turn::size` only knows the cropped picture.
 - While it is cropped the worker shows the whole original, so nothing may copy, save or record then; a running recording
   allows no cropping.
+- Closing waits for a still that is being written (`Studio.exporting`), and the window stays if it could not be. Whatever
+  is asked to export is answered with `Event::Exported`, or the window would stay busy.
 - An export has the characters of the preview whatever its size: `export::grid` only changes the cell. The dialog shows
   `export::pixels` of the same grid. Medium is the width of the source, or 8 pixels for a character if that is more.
 - To compare, the worker draws the original of the same frame as a second texture; moving the line draws nothing anew.
@@ -188,16 +196,22 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - A camera is only switched on by a click, and off when anything else opens. A recording is never lost: whatever ends it,
   it is saved. It keeps the size it started with, whatever happens to the look.
 - `GLYPH_CAMERA` gives debug builds video files for cameras, with a `;` between them. Tests never open a real one.
-- What the user made is never lost: files are written beside and renamed; one that can't be parsed is renamed to `.bak` (then
-  `.1.bak`) and said; one that can't be opened is not written. A new field needs a default (`#[serde(default)]`).
-  `looks.json` is read again before each change, as another window may have written it.
+- What the user made is never lost: files are written beside and renamed, exports too; one that can't be parsed is renamed
+  to `.bak` (then `.1.bak`) and said; one that can't be opened is not written. A new field needs a default
+  (`#[serde(default)]`).
+- Several windows share the files. Reading, changing, writing and putting aside happen under one lock (`lock` beside them,
+  `store::change`), waited for 300 ms at most; then nothing is written, and it is said. A change to `looks.json` starts
+  from what the file has. Of `settings.json` the recent files and the font files do too, with what this window did to them
+  since it last wrote (`store::Listed`), so nothing removed comes back; of all else the last window wins.
 - Tests and photographs set `GLYPH_FOLDER`; they never touch the real folder.
 - The settings hold the theme and what Glyph is, nothing else. The theme is set before the first frame. Slint's mark
   (`AboutSlint`) stays there: its licence asks for it.
 - The licences have thousands of lines: they are broken into lines when first opened, and only those in view exist.
 - The window gets its icon by hand (`show_icon`), in the exact sizes of the title and the taskbar.
 - Light is mixed in linear light: a cell's brightness is the mean of its linear pixels.
-- Reading, atlases and saving run off the UI thread. An older result never replaces a newer one.
+- Reading, atlases and saving run off the UI thread. An older result never replaces a newer one. A drawing, or the failure
+  of one, names its source and the number of its view: what is from before another file, a turn or the crop frame is
+  dropped, and so is a failure of a font that is no longer chosen. Drawings on the way during a drag are shown.
 - Files other people made are untrusted: sizes are checked before memory is taken, a name is an argument, never a shell line.
   FFmpeg gets them as an open file with `-protocol_whitelist fd`; only Glyph's own temporary files go by name, as `file:`.
 - `Video::open` starts with the frame on show at `from_seconds`, or with the first one where the pictures start later. The

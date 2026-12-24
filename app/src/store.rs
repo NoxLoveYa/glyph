@@ -2,15 +2,21 @@
 
 use std::{
     ffi::OsString,
-    fs::File,
+    fs::{File, TryLockError},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use engine::look::Look;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{export::Choices, settings::Settings};
+
+pub const MOST_RECENT: usize = 10;
+/// How long a window waits for another one that reads or writes, which takes a moment. It may be the window's thread
+/// that waits.
+const PATIENCE: Duration = Duration::from_millis(300);
 
 /// `settings.json`: how the window was left.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -38,6 +44,46 @@ pub enum Theme {
     System,
     Dark,
     Light,
+}
+
+/// What a window did to one of the two lists that all of them add to.
+#[derive(Clone, Debug)]
+pub enum Listed {
+    /// A file was opened.
+    Recent(PathBuf),
+    FontFile(PathBuf),
+    /// Nothing can be drawn with it.
+    NoFontFile(PathBuf),
+}
+
+impl Left {
+    pub fn list(&mut self, listed: &Listed) {
+        match listed {
+            Listed::Recent(path) => {
+                self.recent.retain(|other| other != path);
+                self.recent.insert(0, path.clone());
+                self.recent.truncate(MOST_RECENT);
+            }
+            Listed::FontFile(path) => {
+                if !self.font_files.contains(path) {
+                    self.font_files.insert(0, path.clone());
+                }
+            }
+            Listed::NoFontFile(path) => self.font_files.retain(|other| other != path),
+        }
+    }
+
+    /// What is to be written over `now`, what the file has: all as this window has it, but the two lists as they are
+    /// there, with what this window did to them since it last wrote. So another window's files stay, and what one of
+    /// them removed does not come back.
+    pub fn merged(&self, now: Option<Self>, since: &[Listed]) -> Self {
+        let mut left = self.clone();
+        if let Some(now) = now {
+            (left.recent, left.font_files) = (now.recent, now.font_files);
+            since.iter().for_each(|listed| left.list(listed));
+        }
+        left
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -88,6 +134,54 @@ pub fn folder() -> Option<PathBuf> {
 
 /// What the file says, if there is one.
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Trouble> {
+    let _lock = lock(path, PATIENCE).map_err(Trouble::Shut)?;
+    read(path)
+}
+
+/// Makes of what the file has now what it is to have, and writes that, while no other window of Glyph reads or writes.
+/// Gives what was written, and where a file that made no sense was put.
+pub fn change<T: Serialize + DeserializeOwned>(
+    path: &Path,
+    change: impl FnOnce(Option<T>) -> T,
+) -> io::Result<(T, Option<PathBuf>)> {
+    change_within(PATIENCE, path, change)
+}
+
+fn change_within<T: Serialize + DeserializeOwned>(
+    patience: Duration,
+    path: &Path,
+    change: impl FnOnce(Option<T>) -> T,
+) -> io::Result<(T, Option<PathBuf>)> {
+    let _lock = lock(path, patience)?;
+    let (now, aside) = match read(path) {
+        Ok(now) => (now, None),
+        Err(Trouble::Broken(aside)) => (None, Some(aside)),
+        Err(Trouble::Shut(e)) => return Err(e),
+    };
+    let new = change(now);
+    write(path, &new)?;
+    Ok((new, aside))
+}
+
+/// Held by one window at a time, until dropped, for the files beside `path`. `WouldBlock` if another one holds it for
+/// longer than `patience`.
+fn lock(path: &Path, patience: Duration) -> io::Result<File> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let file = File::options().write(true).create(true).truncate(false).open(path.with_file_name("lock"))?;
+    let since = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) if since.elapsed() >= patience => return Err(ErrorKind::WouldBlock.into()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Trouble> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -104,10 +198,7 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Trouble> {
 }
 
 /// The old file is replaced only once the new one is whole.
-pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
+fn write<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let temporary = beside(path, &format!(".{}.part", std::process::id()));
     let mut file = File::create(&temporary)?;
     let written = file.write_all(&serde_json::to_vec_pretty(value)?).and_then(|()| file.sync_all());
@@ -125,6 +216,8 @@ fn beside(path: &Path, end: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::channel;
+
     use engine::look::{Font, Ink, Style};
 
     use super::*;
@@ -146,7 +239,7 @@ mod tests {
             gamma: 0.7,
             ..Look::default()
         };
-        save(&path, &left).unwrap();
+        change(&path, |_| left.clone()).unwrap();
         assert_eq!(load(&path).unwrap(), Some(left));
 
         std::fs::write(&path, r#"{ "settings": { "look": { "contrast": 0.5 } }, "export": { "transparent": true } }"#)
@@ -176,6 +269,64 @@ mod tests {
             assert_eq!(std::fs::read_to_string(aside).unwrap(), broken);
             assert_eq!(load::<Left>(&path).unwrap(), None);
         }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn two_windows_lose_nothing_of_each_other() {
+        let folder = std::env::temp_dir().join(format!("glyph-store-two-{}", std::process::id()));
+        let path = folder.join("settings.json");
+        let patient = Duration::from_secs(30);
+        // Both windows started with this.
+        let start = Left { font_files: vec!["bad.ttf".into()], ..Left::default() };
+        change(&path, |_| start.clone()).unwrap();
+        // One finds that its font can't be drawn with, the other opens a font.
+        let window = |play_once, did: [Listed; 2]| {
+            let mut left = Left { play_once, ..start.clone() };
+            did.iter().for_each(|listed| left.list(listed));
+            (left, did)
+        };
+        let first = window(false, [Listed::Recent("a.png".into()), Listed::NoFontFile("bad.ttf".into())]);
+        let second = window(true, [Listed::Recent("b.png".into()), Listed::FontFile("good.ttf".into())]);
+
+        let (came, come) = channel();
+        let (release, held) = channel::<()>();
+        std::thread::scope(|scope| {
+            // Gone with this closure if an assert fails, which lets the held thread go.
+            let release = release;
+            let (path, came_too) = (&path, came.clone());
+            scope.spawn(move || {
+                change_within(patient, path, |now| {
+                    came.send(()).unwrap();
+                    let _ = held.recv();
+                    first.0.merged(now, &first.1)
+                })
+                .unwrap();
+            });
+            come.recv().unwrap();
+            scope.spawn(move || {
+                change_within(patient, path, |now| {
+                    came_too.send(()).unwrap();
+                    second.0.merged(now, &second.1)
+                })
+                .unwrap();
+            });
+            // The first is held just before its change: the second may not get as far as its own meanwhile.
+            assert!(come.recv_timeout(Duration::from_millis(100)).is_err(), "both are changing the file");
+            release.send(()).unwrap();
+        });
+
+        let kept: Left = load(&path).unwrap().unwrap();
+        assert_eq!(kept.recent, [PathBuf::from("b.png"), "a.png".into()]);
+        assert_eq!(kept.font_files, [PathBuf::from("good.ttf")], "what one removed stays removed");
+        assert!(kept.play_once, "of the rest the last one wins");
+
+        // Another program or window that does not let go is not waited for long, and nothing is written.
+        let other = lock(&path, patient).unwrap();
+        let refused = change_within(Duration::ZERO, &path, |_: Option<Left>| Left::default()).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::WouldBlock);
+        drop(other);
+        assert_eq!(load(&path).unwrap(), Some(kept));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

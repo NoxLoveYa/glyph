@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Samples of a cell, across and down: as `PER_CELL` in the shader.
-const PER_CELL: (u32, u32) = (4, 6);
+pub(crate) const PER_CELL: (u32, u32) = (4, 6);
 /// For each cell or dot when to take the next step up: blue noise (Ulichney's void and cluster), 64 x 64, so that it
 /// has neither a pattern nor clumps.
 const NOISE: &[u8; 64 * 64] = include_bytes!("shaders/noise.bin");
@@ -689,6 +689,17 @@ mod tests {
     }
 
     #[test]
+    fn a_very_narrow_picture_is_drawn_as_large_as_its_grid_says() {
+        let mut renderer = renderer(" @");
+        renderer.set_picture(&picture(54, 1920, |_, _| 255));
+        // What a video is made as large as, before anything is drawn.
+        let grid = Grid::new((54, 1920), 400, 2.0, 400);
+        let drawing = renderer.draw(&look(Style::Shading), grid);
+        assert_eq!((drawing.width(), drawing.height()), grid.size());
+        assert_eq!(renderer.text().lines().count(), grid.rows as usize);
+    }
+
+    #[test]
     fn a_ramp_goes_from_the_emptiest_to_the_fullest_and_invert_turns_it_round() {
         let mut renderer = renderer(" .:-=+*#%@");
         renderer.set_picture(&picture(1000, 200, |x, _| (x * 255 / 999) as u8));
@@ -1013,7 +1024,7 @@ mod tests {
                 let grid = Grid::new((width, height), 40, 2.0, 160);
                 let drawing = renderer.draw(&look(style), grid);
                 assert_eq!(drawing.width(), 160);
-                assert!(renderer.text().starts_with("@@@@"));
+                assert!(renderer.text().starts_with(&"@".repeat(grid.columns.min(4) as usize)));
             }
             assert_eq!(renderer.original(&look(Style::Shape), (7, 9)).height(), 9);
         }

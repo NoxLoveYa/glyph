@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use super::process::{ffmpeg, input, open, spawn_error};
-use super::temporary::Temporary;
+use super::temporary::write_whole;
 use super::{MOST_PIXELS, NOT_STARTED, TOO_LARGE, UNREADABLE, UNSAVED, pam};
 use crate::{Error, Frame};
 
@@ -55,11 +55,7 @@ pub fn write_png(path: &Path, frame: &Frame) -> Result<(), Error> {
         let detail = format!("{}x{} with {} bytes", frame.width, frame.height, frame.rgba.len());
         return Err(Error::new(UNSAVED, detail));
     }
-    let png = encode_png(frame)?;
-    let unsaved = |e| Error::new(UNSAVED, e);
-    let temporary = Temporary::beside(path).map_err(unsaved)?;
-    std::fs::write(temporary.path(), png).map_err(unsaved)?;
-    temporary.replace(path).map_err(unsaved)
+    write_whole(path, &encode_png(frame)?).map_err(|e| Error::new(UNSAVED, e))
 }
 
 fn encode_png(frame: &Frame) -> Result<Vec<u8>, Error> {
@@ -106,6 +102,23 @@ mod tests {
         write_png(&path, &frame).unwrap();
         assert_eq!(read_picture(&path, 4000).unwrap(), frame);
         assert_eq!(folder.names(), ["-concat%d.png"], "no temporary file left");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_old_file_survives_a_write_that_fails() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let folder = Folder::new("kept");
+        let path = folder.0.join("a.txt");
+        std::fs::write(&path, b"old").unwrap();
+        // Another program has it open and lets others read and write it, but not put another in its place: writing
+        // into it would work, and leave it half done if the disk were full.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path).unwrap();
+        assert!(write_whole(&path, b"new").is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert_eq!(folder.names(), ["a.txt"], "no temporary file left");
     }
 
     #[test]

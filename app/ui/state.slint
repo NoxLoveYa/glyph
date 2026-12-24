@@ -138,6 +138,8 @@ export global Studio {
     in-out property <float> columns: 160;
     // Set by hand, no longer as many as can be read.
     in-out property <bool> columns-chosen;
+    // As many as can be drawn of the picture: fewer than the dial has if it is very narrow.
+    in property <int> most-columns: 400;
     // The place in the list of sets; the last one is the user's own.
     in-out property <int> characters;
     in-out property <string> own;

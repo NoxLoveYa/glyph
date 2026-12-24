@@ -66,13 +66,16 @@ export component StudioScreen inherits StageScreen {
         Dial {
             horizontal-stretch: 1;
             label: "Detail";
-            tip: "Characters in a line: more show more of the picture";
+            tip: Studio.columns > Studio.most-columns
+                ? "A picture this narrow can't have more characters in a line"
+                : "Characters in a line: more show more of the picture";
             label-width: 46px;
             minimum: 40;
             maximum: 400;
             step: 1;
             value <=> Studio.columns;
-            text: round(self.value);
+            text: min(round(self.value), Studio.most-columns);
+            own-reset: true;
             edited => {
                 Studio.columns-chosen = true;
                 Studio.edited();

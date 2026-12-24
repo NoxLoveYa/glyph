@@ -19,6 +19,7 @@ pub use movie::{Movie, Saved};
 pub use picture::{read_picture, write_png};
 pub use probe::{Clip, Media, probe};
 pub use process::{Canceller, Program, program};
+pub use temporary::write_whole;
 pub use video::Video;
 
 const MOST_PIXELS: u64 = 100_000_000;
