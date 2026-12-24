@@ -31,7 +31,7 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `docs/images/` | The pictures of the README, made with Glyph from public domain sources |
 | `installer/` | The setup: the installer window of `native-ui-kit` around Inno Setup. `app.iss` holds what is Glyph's own. `test.ps1` installs and removes a copy of it for real |
 | `ci/ffmpeg/`, `.github/workflows/ffmpeg.yml` | The `ffmpeg.exe` that ships: built from pinned sources, static, GPL-3.0 |
-| `scripts/release.ps1`, `scripts/third-party.ps1` | The files of a release; `THIRD-PARTY.md` from `about.toml` and `about.hbs` |
+| `scripts/release.ps1`, `scripts/third-party.ps1` | The files of a release; `THIRD-PARTY.md` from `about.md`, `about.toml` and the crates' own licence files |
 
 ## Contract
 
@@ -272,8 +272,9 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 
 1. The version is in `Cargo.toml` (`[workspace.package]`) and `installer/app.iss`; say in `CHANGELOG.md` what changed.
 2. After a change to the dependencies run `scripts\third-party.ps1` and commit `THIRD-PARTY.md`.
-3. Take FFmpeg from the last run of the workflow `ffmpeg` on the commit, or start one:
-   `gh workflow run ffmpeg --ref main`, then `gh run download <id> -n ffmpeg -D <new folder>`.
-4. In a checkout without changes: `scripts\release.ps1 -Ffmpeg <that folder>`. It leaves the setup, the zip, the FFmpeg
-   sources and `SHA256SUMS` in `target\dist\<version>`, and fails if a program holds a path of the PC that built it.
-5. Publish them by hand as the release `v<version>`. The script publishes nothing.
+3. In a checkout without changes, with `gh` logged in: `scripts\release.ps1`. It takes FFmpeg from the newest run of the
+   workflow `ffmpeg` that built it with the same `ci/ffmpeg` and workflow (`-Run <id>` names one;
+   `gh workflow run ffmpeg --ref main` starts one, and a run keeps its files for 90 days). It leaves the setup, the zip,
+   the FFmpeg sources and `SHA256SUMS` in `target\dist\<version>`, and fails if a program holds a path of the PC that
+   built it.
+4. Publish them by hand as the release `v<version>`. The script publishes nothing.

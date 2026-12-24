@@ -4,7 +4,8 @@
 #
 #   bash ci/ffmpeg/build.sh        on Ubuntu 24.04 with the packages of APT_PACKAGES
 #
-# Writes to $OUT (default ./ffmpeg-out): ffmpeg.exe, ffmpeg-sources-<version>.tar.xz, BUILD-INFO.txt, licenses/.
+# Writes to $OUT (default ./ffmpeg-out, empty or not there yet): ffmpeg.exe, ffmpeg-sources-<version>.tar.xz,
+# BUILD-INFO.txt, licenses/.
 # $WORK (default /tmp/glyph-ffmpeg) is scratch space, and its path ends up in the configure line that ffmpeg.exe
 # prints: leave it, and the same inputs give the same exe on any machine.
 set -euo pipefail
@@ -23,7 +24,14 @@ export SOURCE_DATE_EPOCH TZ=UTC LC_ALL=C
 die() { echo "error: $*" >&2; exit 1; }
 step() { echo; echo "=== $*"; }
 
-rm -rf "$STAGE" "$BUILD" "$PREFIX" "$OUT"
+# Nothing in OUT is removed: it could be anything of anyone's.
+[ ! -e "$OUT" ] || [ -z "$(ls -A "$OUT")" ] || die "$OUT is not empty"
+# The path of $WORK is fixed (above), so a second build would write over the first.
+mkdir -p "$WORK"
+exec 9> "$WORK/lock"
+flock -n 9 || die "another build is running in $WORK"
+
+rm -rf "$STAGE" "$BUILD" "$PREFIX"
 mkdir -p "$DL" "$STAGE" "$BUILD" "$PREFIX/lib/pkgconfig" "$OUT/licenses"
 OUT=$(cd "$OUT" && pwd)
 
@@ -46,16 +54,23 @@ fetch_git() { # <folder name> <url> <commit>
     rm -rf "$tmp"
 }
 
-step "Fetch and check the sources"
 FFMPEG_DIR=ffmpeg-$FFMPEG_VERSION
 X264_DIR=x264-${X264_COMMIT:0:12}
 DAV1D_DIR=dav1d-$DAV1D_VERSION
 ZLIB_DIR=zlib-$ZLIB_VERSION
 SOURCES=("$FFMPEG_DIR" "$X264_DIR" "$DAV1D_DIR" "$ZLIB_DIR")
-fetch_tar "$FFMPEG_DIR" "$FFMPEG_URL" "$FFMPEG_SHA256"
-fetch_tar "$DAV1D_DIR" "$DAV1D_URL" "$DAV1D_SHA256"
-fetch_tar "$ZLIB_DIR" "$ZLIB_URL" "$ZLIB_SHA256"
-fetch_git "$X264_DIR" "$X264_GIT" "$X264_COMMIT"
+# In the sources archive they lie beside this script's folder, and those are built: the archive is for whoever wants to
+# change them. The repository has none there, so they are downloaded and checked.
+if [ -d "$HERE/../sources" ]; then
+    step "Take the sources of the archive"
+    for d in "${SOURCES[@]}"; do cp -a "$HERE/../sources/$d" "$STAGE/$d"; done
+else
+    step "Fetch and check the sources"
+    fetch_tar "$FFMPEG_DIR" "$FFMPEG_URL" "$FFMPEG_SHA256"
+    fetch_tar "$DAV1D_DIR" "$DAV1D_URL" "$DAV1D_SHA256"
+    fetch_tar "$ZLIB_DIR" "$ZLIB_URL" "$ZLIB_SHA256"
+    fetch_git "$X264_DIR" "$X264_GIT" "$X264_COMMIT"
+fi
 for d in "${SOURCES[@]}"; do cp -a "$STAGE/$d" "$BUILD/$d"; done
 
 MAP="-ffile-prefix-map=$BUILD=/build -ffile-prefix-map=$PREFIX=/prefix"
@@ -126,7 +141,32 @@ $TRIPLE-strip --strip-all "$OUT/ffmpeg.exe"
 
 step "Check the exe"
 # What Glyph relies on must be in it: configure leaves a part out without a word when something for it is missing.
-for part in DSHOW_INDEV LAVFI_INDEV H264_MF_ENCODER LIBX264_ENCODER LIBDAV1D_DECODER PNG_ENCODER FD_PROTOCOL; do
+# The calls are in engine/src/media/, and what it opens is what the README says.
+PARTS=(
+    # Cameras, and the ways in and out.
+    DSHOW_INDEV LAVFI_INDEV FD_PROTOCOL FILE_PROTOCOL PIPE_PROTOCOL
+    # Between Glyph and FFmpeg: raw frames go in, PAM pictures and framecrc come out.
+    RAWVIDEO_DEMUXER RAWVIDEO_DECODER RAWVIDEO_ENCODER PAM_ENCODER IMAGE2PIPE_MUXER FRAMECRC_MUXER
+    # Saving: PNG; MP4 with its sound; GIF, by way of UT Video in Matroska and a palette in a PNG.
+    PNG_ENCODER LIBX264_ENCODER H264_MF_ENCODER AAC_ENCODER MP4_MUXER
+    UTVIDEO_ENCODER UTVIDEO_DECODER MATROSKA_MUXER IMAGE_PNG_PIPE_DEMUXER GIF_ENCODER GIF_MUXER
+    # Filters, with those FFmpeg puts in by itself to turn a picture upright and to cut and convert sound.
+    SCALE_FILTER FORMAT_FILTER FPS_FILTER TRIM_FILTER PAD_FILTER FILLBORDERS_FILTER SETPARAMS_FILTER
+    SPLIT_FILTER PALETTEGEN_FILTER PALETTEUSE_FILTER TRANSPOSE_FILTER HFLIP_FILTER VFLIP_FILTER ROTATE_FILTER
+    ATRIM_FILTER AFORMAT_FILTER ARESAMPLE_FILTER
+    # Pictures and animations it opens.
+    PNG_DECODER APNG_DEMUXER APNG_DECODER IMAGE_JPEG_PIPE_DEMUXER MJPEG_DECODER
+    IMAGE_WEBP_PIPE_DEMUXER WEBP_DECODER WEBP_ANIM_DEMUXER WEBP_ANIM_DECODER IMAGE_BMP_PIPE_DEMUXER BMP_DECODER
+    GIF_DEMUXER GIF_DECODER IMAGE_TIFF_PIPE_DEMUXER TIFF_DECODER
+    # Videos it opens (AVIF is read like MP4), and their sound.
+    MOV_DEMUXER MATROSKA_DEMUXER AVI_DEMUXER ASF_DEMUXER MPEGPS_DEMUXER MPEGTS_DEMUXER MPEGVIDEO_DEMUXER
+    LIBDAV1D_DECODER H264_DECODER HEVC_DECODER MPEG4_DECODER VP8_DECODER VP9_DECODER MPEG1VIDEO_DECODER
+    MPEG2VIDEO_DECODER WMV3_DECODER VC1_DECODER FLV_DEMUXER FLV_DECODER VP6F_DECODER H263_DECODER OGG_DEMUXER
+    THEORA_DECODER
+    AAC_DECODER MP3FLOAT_DECODER OPUS_DECODER VORBIS_DECODER AC3_DECODER FLAC_DECODER PCM_S16LE_DECODER WMAV2_DECODER
+    AMRNB_DECODER
+)
+for part in "${PARTS[@]}"; do
     grep -qx "#define CONFIG_$part 1" "$BUILD/$FFMPEG_DIR/config_components.h" || die "no $part"
 done
 grep -qx "#define HAVE_W32THREADS 1" "$BUILD/$FFMPEG_DIR/config.h" || die "no threads"
@@ -181,7 +221,9 @@ ffmpeg: ./configure$(printf ' %q' "${FFMPEG_ARGS[@]}")
 
 To build it again
 -----------------
-On Ubuntu 24.04 install make, git, curl, xz-utils and the tools above, then run: bash build-scripts/build.sh
+On Ubuntu 24.04 install build-essential, xz-utils and the tools above, unpack this archive and run, in its folder:
+bash build-scripts/build.sh
+It builds the sources in sources/, changed or not, and downloads nothing. The exe goes to ./ffmpeg-out.
 EOF
 } > "$OUT/BUILD-INFO.txt"
 

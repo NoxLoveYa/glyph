@@ -9,5 +9,6 @@ The first release.
   your own. Glow, scanlines, film grain and colour shift.
 - Looks that come with Glyph, your own saved looks, and "Surprise me".
 - Crop, turn, compare with the original, full screen, undo.
-- Save as PNG, web page or text; videos as MP4 with sound or as GIF; record the webcam.
+- Save as PNG, web page or text; videos as GIF or as MP4, which keeps their sound where it can be added; record the
+  webcam.
 - A setup that needs no administrator rights, and a zip that needs no installation. FFmpeg is included.

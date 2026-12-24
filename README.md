@@ -31,7 +31,7 @@ animated GIF, PNG and WebP.
 **Saves:**
 
 - from a picture: PNG (also with a transparent background), a web page, or a text file;
-- from a video: MP4 with its sound, GIF, or the frame you see as PNG;
+- from a video: MP4, which keeps the video's sound, GIF, or the frame you see as PNG;
 - from the webcam: MP4 or GIF, or a picture taken with it.
 
 The characters can also be copied as text or as a picture.
@@ -74,15 +74,19 @@ The mouse wheel over the drawing brings it closer. A double click sets a slider 
 Glyph keeps your settings and saved looks in `%APPDATA%\Glyph`, also when run from the zip. Removing the installed app
 keeps that folder unless you tick the box to delete it.
 
-Nothing leaves your PC. Glyph has no network code, and the FFmpeg that comes with it is built without any.
+Glyph does its work on your PC: your pictures, videos and camera are not uploaded anywhere, and no usage data is
+sent. Links in Glyph open in your browser. The FFmpeg that comes with it is built without any network code.
 
 ## Known limits
 
-- Videos play in the window without sound. A saved MP4 has the sound of the video.
+- Videos play in the window without sound. A saved MP4 keeps the video's sound; if that can't be added, Glyph saves it
+  without and says so.
 - Webcam recordings have no sound.
 - A GIF has no sound and at most 25 frames a second.
 - A video is shown and saved at 60 frames a second at most.
 - Pictures larger than 100 megapixels are not opened.
+- HEIC photos, as an iPhone takes them, don't open.
+- An animated AVIF opens as a still picture.
 - A text file or web page keeps the characters, not the effects.
 - There is no automatic update.
 

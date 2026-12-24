@@ -19,7 +19,7 @@ Their licence texts are in the folder `ffmpeg-licences` beside the program. The 
 ## Slint
 
 The window is made with Slint (https://slint.dev), under the Slint Royalty-free Desktop, Mobile, and Web Applications
-License 2.0. Its text is below.
+License 2.0. Its text is below, with the Slint libraries.
 
 ## Fonts
 
@@ -34,24 +34,13 @@ All are under the SIL Open Font License 1.1. Their texts are below.
 
 ## Other parts
 
-- The window's widgets and the setup are native-ui-kit by NoxLoveYa, MIT or Apache 2.0, https://github.com/NoxLoveYa/native-ui-kit
+- The window's widgets and the setup are native-ui-kit by NoxLoveYa, MIT or Apache 2.0,
+  https://github.com/NoxLoveYa/native-ui-kit. Its MIT notice is below.
 - The setup is made with Inno Setup by Jordan Russell and Martijn Laan, https://jrsoftware.org/isinfo.php
 - The Rust standard library, MIT or Apache 2.0, https://www.rust-lang.org
 
 ## Rust libraries
 
-The libraries that are in `glyph.exe` and in the setup. The source of each version is at
-https://crates.io/crates/NAME/VERSION. They are grouped by the licence text they come with.
-
-{{#each licenses}}
-### {{{name}}}
-
-{{#each used_by}}
-- {{crate.name}} {{crate.version}}
-{{/each}}
-
-```text
-{{{text}}}
-```
-
-{{/each}}
+The libraries that are in `glyph.exe` and in the setup, grouped by the licence texts their own packages carry. Where a
+library offers several licences, the one in the heading is taken. The source of each version is at
+https://crates.io/crates/NAME/VERSION.
