@@ -1,8 +1,12 @@
-import { Tokens } from "@nuk/nuk.slint";
+import { FocusMode, KeyScope, Tokens } from "@nuk/nuk.slint";
 import { Studio } from "state.slint";
 
 // The drawing on its ground. The wheel goes nearer and further; what is larger than the stage is dragged.
 export component Stage inherits Rectangle {
+    // The pointer is not there: it rests on a full screen.
+    in property <bool> still;
+    callback stirred();
+
     property <length> drawn-width: Studio.drawing.width * Studio.scale * 1phx;
     property <length> drawn-height: Studio.drawing.height * Studio.scale * 1phx;
     property <int> pixels-wide: floor(root.width / 1phx);
@@ -29,6 +33,7 @@ export component Stage inherits Rectangle {
     changed pixels-wide => { root.tell-size(); }
     changed pixels-high => { root.tell-size(); }
 
+    forward-focus: scope;
     border-radius: Tokens.radius-sheet;
     background: Studio.ground;
     clip: true;
@@ -44,15 +49,20 @@ export component Stage inherits Rectangle {
         image-rendering: Studio.scale < 1 ? smooth : pixelated;
     }
 
+    scope := KeyScope { }
+
     TouchArea {
         property <float> from-x;
         property <float> from-y;
         // A touchpad sends many small turns.
         property <length> turned;
 
-        mouse-cursor: !root.larger ? default : self.pressed ? grabbing : grab;
+        mouse-cursor: root.still ? none : !root.larger ? default : self.pressed ? grabbing : grab;
         pointer-event(event) => {
+            root.stirred();
             if (event.kind == PointerEventKind.down) {
+                FocusMode.keyboard = false;
+                scope.focus();
                 self.from-x = root.middle(root.width, root.drawn-width, Studio.centre-x);
                 self.from-y = root.middle(root.height, root.drawn-height, Studio.centre-y);
             }
@@ -75,8 +85,18 @@ export component Stage inherits Rectangle {
 
     // A dark ground on the dark page.
     Rectangle {
-        border-radius: Tokens.radius-sheet;
-        border-width: 1px;
+        border-radius: root.border-radius;
+        border-width: root.border-radius > 0px ? 1px : 0px;
         border-color: Tokens.edge;
+    }
+
+    if scope.ring && root.border-radius > 0px: Rectangle {
+        x: 5px;
+        y: 5px;
+        width: root.width - 10px;
+        height: root.height - 10px;
+        border-radius: max(0px, root.border-radius - 5px);
+        border-width: Tokens.focus-width;
+        border-color: Tokens.ink;
     }
 }

@@ -1,27 +1,196 @@
-import { AppWindow, Bar, Frame, Shell, Tokens } from "@nuk/nuk.slint";
-import { Studio } from "state.slint";
-import { EmptyScreen, StudioScreen } from "studio.slint";
+import {
+    AppWindow, Bar, Button, ButtonKind, CardMenu, Frame, H2, Icon, Icons, Label, MenuButton, MenuRow, Shell, Soft, Tokens, Words
+} from "@nuk/nuk.slint";
+import { KeySheet, NameDialog } from "dialogs.slint";
+import { Glyphs, Tool } from "parts.slint";
+import { StartScreen } from "start.slint";
+import { FontRow, Studio, Tile } from "state.slint";
+import { FullScreen, StudioScreen } from "studio.slint";
 
-export { Frame, Shell, Studio, Tokens }
+export { CardMenu, FontRow, Frame, MenuRow, Shell, Studio, Tile, Tokens }
 
 export component MainWindow inherits AppWindow {
-    title: "Glyph";
+    // For the file menu.
+    in property <[MenuRow]> file-rows;
+    callback file-picked(int);
+    // A moment after a change that is remembered.
+    callback save();
 
-    Bar { name: "Glyph"; places: ["Studio"]; current: 0; }
+    title: Studio.open ? Studio.name + " - Glyph" : "Glyph";
 
-    // A text field keeps its Ctrl+C.
-    FocusScope {
+    // What a control or a text field uses never gets here.
+    keys := FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(event) => {
-            if (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.repeat) {
-                if (event.text == "o" || event.text == "\u{f}") { Studio.pick-file(); return accept; }
-                if ((event.text == "c" || event.text == "\u{3}") && Studio.open) { Studio.copy-text(); return accept; }
+            if (event.text == Key.F1 || event.text == "?") { Studio.keys-open = true; return accept; }
+            if (Studio.open && event.text == Key.F11) {
+                if (!event.repeat) { Studio.set-full(!Studio.full); }
+                return accept;
+            }
+            if (Studio.open && event.text == " " && !event.modifiers.control) {
+                if (!Studio.peek) {
+                    Studio.peek = true;
+                    Studio.edited();
+                }
+                return accept;
+            }
+            if (!event.modifiers.control || event.modifiers.alt || (event.repeat && event.text != "z" && event.text != "y")) { return reject; }
+            if (event.text == "o" || event.text == "\u{f}") { Studio.pick-file(); return accept; }
+            if (event.text == "v" || event.text == "\u{16}") { Studio.paste(); return accept; }
+            if (!Studio.open) { return reject; }
+            if (event.text == "c" || event.text == "C" || event.text == "\u{3}") {
+                if (event.modifiers.shift) { Studio.copy-picture(); } else { Studio.copy-text(); }
+                return accept;
+            }
+            if (event.text == "y" || event.text == "\u{19}" || (event.modifiers.shift && (event.text == "z" || event.text == "Z" || event.text == "\u{1a}"))) {
+                Studio.redo();
+                return accept;
+            }
+            if (event.text == "z" || event.text == "\u{1a}") { Studio.undo(); return accept; }
+            return reject;
+        }
+        key-released(event) => {
+            if (event.text == " " && Studio.peek) {
+                Studio.peek = false;
+                Studio.edited();
+                return accept;
             }
             return reject;
         }
 
-        if !Studio.open: EmptyScreen { }
-        if Studio.open: StudioScreen { }
+        if !Studio.full: Bar {
+            name: "Glyph";
+
+            if Studio.open: Tool {
+                icon: Icons.undo;
+                tip: "Undo (Ctrl+Z)";
+                enabled: Studio.can-undo;
+                clicked => { Studio.undo(); }
+            }
+
+            if Studio.open: Tool {
+                icon: Glyphs.redo;
+                tip: "Redo (Ctrl+Y)";
+                enabled: Studio.can-redo;
+                clicked => { Studio.redo(); }
+            }
+
+            Tool {
+                icon: Icons.help;
+                tip: "Keys and mouse (F1)";
+                clicked => { Studio.keys-open = true; }
+            }
+
+            if Studio.open: Rectangle { width: Tokens.narrow ? 6px : 12px; }
+
+            if Studio.open: MenuButton {
+                text: "Copy";
+                kind: ButtonKind.plain;
+                small: true;
+                align-right: true;
+                rows: [
+                    { text: "As text", icon: Icons.copy, keys: "Ctrl+C" },
+                    { text: "As a picture", icon: Icons.presets, keys: "Ctrl+Shift+C" }
+                ];
+                picked(i) => {
+                    if (i == 0) { Studio.copy-text(); } else { Studio.copy-picture(); }
+                }
+            }
+
+            if Studio.open: Rectangle { width: Tokens.gap; }
+
+            if Studio.open: Button {
+                text: Studio.exporting ? "Exporting" : "Export";
+                tip: "Save as a PNG picture (Ctrl+S)";
+                kind: ButtonKind.main;
+                small: true;
+                enabled: !Studio.exporting;
+                clicked => { Studio.export-picture(); }
+            }
+
+            if Studio.open: Rectangle { width: 8px; }
+        }
+
+        // The bar has its place for names at the left, which only takes words.
+        if Studio.open && !Studio.full: HorizontalLayout {
+            x: Tokens.gutter + brand.preferred-width + 14px;
+            y: 0px;
+            z: 2;
+            width: min(self.preferred-width, root.width - self.x - (Tokens.narrow ? 460px : 500px));
+            height: Tokens.bar;
+            spacing: 10px;
+            cross-axis-alignment: center;
+
+            MenuButton {
+                horizontal-stretch: 1;
+                min-width: 80px;
+                text: Studio.opening != "" ? "Opening " + Studio.opening : Studio.name;
+                strong: true;
+                small: true;
+                rows: root.file-rows;
+                picture-width: 44px;
+                picture-height: 28px;
+                picked(i) => { root.file-picked(i); }
+            }
+
+            Label { text: Studio.line; }
+        }
+
+        brand := Words {
+            visible: false;
+            text: "Glyph";
+            font-weight: 700;
+            letter-spacing: self.font-size * -0.02;
+            accessible-role: none;
+        }
+
+        if !Studio.open: StartScreen { }
+        if Studio.open && !Studio.full: StudioScreen { }
+        if Studio.open && Studio.full: FullScreen { }
+
+        if Studio.dragging: Rectangle {
+            z: 3;
+            background: Tokens.veil;
+
+            Rectangle {
+                width: 320px;
+                height: 176px;
+                border-radius: Tokens.radius-sheet;
+                background: Tokens.pop;
+                drop-shadow-offset-y: 18px;
+                drop-shadow-blur: 50px;
+                drop-shadow-color: Tokens.shadow;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        padding-bottom: 6px;
+
+                        Icon {
+                            size: 32px;
+                            glyph: Icons.download;
+                            tint: Tokens.ink;
+                        }
+                    }
+
+                    H2 {
+                        horizontal-alignment: center;
+                        text: "Drop to open";
+                    }
+
+                    Soft {
+                        horizontal-alignment: center;
+                        text: "It gets the look you have now.";
+                    }
+                }
+            }
+        }
     }
+
+    NameDialog { }
+    KeySheet { }
 }

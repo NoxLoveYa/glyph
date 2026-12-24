@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, PartialEq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Look {
     /// Characters across; the rows follow from the picture and the font.
     pub columns: u32,
@@ -25,7 +28,7 @@ pub struct Look {
     pub ground: [u8; 3],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Style {
     /// By how much ink a character has.
     Shading,
@@ -35,14 +38,14 @@ pub enum Style {
     Edges,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Font {
     /// Bundled or installed, by its family name.
     Named(String),
     File(PathBuf),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ink {
     /// The colours of the picture.
     Picture,

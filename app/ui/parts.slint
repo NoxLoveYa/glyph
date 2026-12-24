@@ -1,0 +1,138 @@
+import { Button, ButtonKind, ColourField, Slider, TipCard, Tokens, Words } from "@nuk/nuk.slint";
+import { Studio } from "state.slint";
+
+// Icons the kit does not have, on its grid of 24.
+export global Glyphs {
+    out property <string> redo: "M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13";
+    out property <string> full: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5";
+    out property <string> turn-left: "M4 4v5h5M4.6 9a8 8 0 1 1-.6 4.5";
+    out property <string> turn-right: "M20 4v5h-5M19.4 9a8 8 0 1 0 .6 4.5";
+    out property <string> flip: "M12 3.5v17M8.5 7.5v9.5H3zM15.5 7.5v9.5H21z";
+    out property <string> paste: "M9 5H7a1.5 1.5 0 0 0-1.5 1.5v12A1.5 1.5 0 0 0 7 20h10a1.5 1.5 0 0 0 1.5-1.5v-12A1.5 1.5 0 0 0 17 5h-2M9 3.5h6v3.5H9z";
+}
+
+// The name of a setting, with a line that explains it.
+export component Name inherits Rectangle {
+    in property <string> text;
+    in property <string> tip;
+
+    Words {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-weight: Tokens.weight-strong;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    if root.tip != "": Tooltip {
+        TipCard { text: root.tip; }
+    }
+}
+
+// A slider with its name and value. A double click on the line or the value asks for the usual value.
+export component Dial inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> tip;
+    in property <string> text;
+    in-out property <float> value;
+    in property <float> minimum;
+    in property <float> maximum: 1;
+    in property <float> step: 0.01;
+    in property <bool> both;
+    in property <length> label-width: 80px;
+    callback edited();
+    callback reset();
+
+    property <bool> again;
+    property <float> pressed-at;
+
+    function back() {
+        root.reset();
+        root.edited();
+        Studio.settled(root.label);
+    }
+
+    height: 36px;
+    spacing: 14px;
+
+    Name {
+        width: root.label-width;
+        text: root.label;
+        tip: root.tip;
+    }
+
+    slider := Slider {
+        cross-axis-self-alignment: center;
+        name: root.label;
+        said: root.text;
+        value <=> root.value;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
+        both: root.both;
+        changed held => {
+            if (self.held) {
+                root.again = Studio.twice(root.label);
+                root.pressed-at = self.value;
+            }
+        }
+        edited => { root.edited(); }
+        released => {
+            // The second press may as well begin a drag.
+            if (root.again && abs(self.value - root.pressed-at) < 0.02 * (self.maximum - self.minimum)) {
+                root.back();
+            } else {
+                Studio.settled(root.label);
+            }
+            root.again = false;
+        }
+    }
+
+    Rectangle {
+        width: 44px;
+
+        Words {
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: right;
+            text: root.text;
+            font-weight: Tokens.weight-strong;
+            accessible-role: none;
+        }
+
+        TouchArea { double-clicked => { root.back(); } }
+    }
+}
+
+export component ColourRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <color> colour;
+    callback edited(color);
+
+    height: field.height + 10px;
+    padding-top: 5px;
+    padding-bottom: 5px;
+    spacing: 14px;
+
+    Words {
+        horizontal-stretch: 1;
+        text: root.title;
+        font-weight: Tokens.weight-strong;
+    }
+
+    field := ColourField {
+        width: 96px;
+        name: root.title;
+        most: 1;
+        colours: [root.colour];
+        swatch-name(i) => { root.title }
+        edited(i, colour) => { root.edited(colour); }
+    }
+}
+
+// An icon of the bar or under the stage.
+export component Tool inherits Button {
+    kind: ButtonKind.quiet;
+    small: true;
+}

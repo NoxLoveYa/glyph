@@ -2,7 +2,8 @@
 //!
 //! `GLYPH_SHOTS` is a file with a step on each line: `open <file>`, `set <setting> <value>`, `font <name>`,
 //! `size <width> <height>`, `max`, `dark` or `light`, `zoom <steps> <x> <y>`, `key <letter>`, `export <file>`,
-//! `click <x> <y>`, `drag <x> <y> <x> <y>`, `wheel <x> <y> <pixels>`, `type <text>`, `wait <milliseconds>`, `shot <file>`.
+//! `click <x> <y>`, `double <x> <y>`, `hover <x> <y>`, `press <key>` such as `F1` or `Down`, `hold <key>`, `let-go <key>`,
+//! `full`, which only the window knows, not the screen `say` to print what is set, `save`, `drag <x> <y> <x> <y>`, `wheel <x> <y> <pixels>`, `type <text>`, `wait <milliseconds>`, `shot <file>`.
 //! The app closes after the last.
 
 use std::{collections::VecDeque, path::Path, sync::Arc, time::Duration};
@@ -15,13 +16,33 @@ use slint::{
 
 use crate::{App, MainWindow, Studio};
 
-pub fn start(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>) {
-    let Some(script) = std::env::var_os("GLYPH_SHOTS") else { return };
+pub fn start(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>) -> bool {
+    let Some(script) = std::env::var_os("GLYPH_SHOTS") else { return false };
     let script = std::fs::read_to_string(script).expect("a script");
     let steps = script.lines().map(str::to_owned).filter(|l| !l.is_empty()).collect();
     // Beside every screen, so it is in nobody's way.
     window.window().set_position(LogicalPosition::new(-4000.0, 100.0));
     next(window.as_weak(), kit.clone(), app.clone(), steps);
+    true
+}
+
+fn key(name: &str) -> SharedString {
+    use slint::platform::Key;
+    match name {
+        "F1" => Key::F1.into(),
+        "F2" => Key::F2.into(),
+        "F11" => Key::F11.into(),
+        "Up" => Key::UpArrow.into(),
+        "Down" => Key::DownArrow.into(),
+        "Left" => Key::LeftArrow.into(),
+        "Right" => Key::RightArrow.into(),
+        "Tab" => Key::Tab.into(),
+        "Esc" => Key::Escape.into(),
+        "Enter" => Key::Return.into(),
+        "Delete" => Key::Delete.into(),
+        "Space" => " ".into(),
+        letter => letter.into(),
+    }
 }
 
 fn next(window: slint::Weak<MainWindow>, kit: nuk::Kit, app: Arc<App>, mut steps: VecDeque<String>) {
@@ -47,7 +68,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
         "open" => app.open(rest.into()),
         "font" => {
             let row = studio.get_fonts();
-            let row = slint::Model::iter(&row).position(|row| row.text == rest).expect("a font");
+            let row = slint::Model::iter(&row).position(|row| row.name == rest).expect("a font");
             app.pick_font(row);
         }
         "size" => window.window().set_size(LogicalSize::new(number(0), number(1))),
@@ -71,6 +92,34 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
             window.window().dispatch_event(WindowEvent::PointerPressed { position, button });
             window.window().dispatch_event(WindowEvent::PointerReleased { position, button });
         }
+        "hover" => {
+            let position = LogicalPosition::new(number(0), number(1));
+            window.window().dispatch_event(WindowEvent::PointerMoved { position });
+        }
+        "double" => {
+            run(window, kit, app, &format!("click {rest}"));
+            run(window, kit, app, &format!("click {rest}"));
+        }
+        "press" => {
+            run(window, kit, app, &format!("hold {rest}"));
+            run(window, kit, app, &format!("let-go {rest}"));
+        }
+        "hold" => window.window().dispatch_event(WindowEvent::KeyPressed { text: key(rest) }),
+        "let-go" => window.window().dispatch_event(WindowEvent::KeyReleased { text: key(rest) }),
+        "full" => studio.set_full(true),
+        "say" => eprintln!(
+            "look {} undo {} redo {} font {} contrast {} columns {} original {} full {} {}",
+            studio.get_look_in_use(),
+            studio.get_can_undo(),
+            studio.get_can_redo(),
+            studio.get_font(),
+            studio.get_contrast(),
+            studio.get_columns(),
+            studio.get_original() || studio.get_peek(),
+            studio.get_full(),
+            studio.get_line(),
+        ),
+        "save" => app.save(),
         "drag" => {
             let button = PointerEventButton::Left;
             let at = |part: f32| {
@@ -115,6 +164,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 "gamma" => studio.set_gamma(number(1)),
                 "invert" => studio.set_invert(number(1) > 0.0),
                 "one-colour" => studio.set_one_colour(number(1) > 0.0),
+                "dragging" => studio.set_dragging(number(1) > 0.0),
                 "original" => studio.set_original(number(1) > 0.0),
                 "close-up" => studio.set_close_up(number(1) > 0.0),
                 "ink" => studio.set_ink(colour()),
@@ -122,6 +172,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 other => panic!("no setting {other}"),
             }
             app.edited();
+            app.settled("");
         }
         "shot" => {
             let picture = window.window().take_snapshot().expect("a snapshot");
