@@ -218,9 +218,12 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - A recording is written so that what is on the disk can be read when cut off (MP4 in fragments of a second; a GIF's
   frames in Matroska), and made into the usual file at the end. If that fails or the path can't be written, what there is
   stays: at the path, beside it under a free name, or in the videos folder.
-- What a recording that broke off was written to is removed only if it proves to hold no picture: it is empty, or FFmpeg
-  reads it without a complaint and finds none. One that can't be looked into (no FFmpeg, a file it can't read) is kept as
-  it is, under a free name in those places, over no file, and said.
+- What FFmpeg made takes the place of what it was made from, or of an old file, only if a picture is found in it: an
+  exit code of 0 is no proof. Without one a recording stays as it was written, a movie whose sound was being added is
+  saved silent, and an export fails.
+- What a recording was written to is removed only if it proves to hold no picture: it is empty, or FFmpeg reads it
+  without a complaint and finds none. One that can't be looked into (no FFmpeg, a file it can't read) is kept as it is,
+  under a free name in those places, over no file, and said.
 - `GLYPH_CAMERA` gives debug builds video files for cameras, with a `;` between them. Tests never open a real one.
 - What the user made is never lost: files are written beside and renamed, exports too; one that can't be parsed is renamed
   to `.bak` (then `.1.bak`) and said; one that can't be opened is not written. A new field needs a default
