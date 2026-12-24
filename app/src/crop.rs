@@ -46,8 +46,9 @@ impl Crop {
     pub fn dragged(self, at: (i32, i32), (x, y): (f32, f32), shape: Option<f32>) -> Self {
         let (width, height) = (self.right - self.left, self.bottom - self.top);
         if at == (0, 0) {
-            let left = (self.left + x).clamp(0.0, 1.0 - width);
-            let top = (self.top + y).clamp(0.0, 1.0 - height);
+            // Not `clamp`: that panics where rounding made it a hair larger than the picture.
+            let left = (self.left + x).min(1.0 - width).max(0.0);
+            let top = (self.top + y).min(1.0 - height).max(0.0);
             return Self { left, top, right: left + width, bottom: top + height };
         }
         let room =
@@ -98,5 +99,7 @@ mod tests {
         assert_eq!(smaller.dragged((0, 0), (9.0, 9.0), Some(0.5)).pixels((200, 100)), (150, 50, 50, 50));
         assert_eq!(smaller.dragged((1, 1), (9.0, 9.0), Some(0.5)).pixels((200, 100)), (50, 0, 100, 100));
         assert_eq!(smaller.dragged((-1, 0), (9.0, 0.0), None).pixels((200, 100)), (90, 0, 10, 50));
+        let rounded = Crop { right: 1.0 + f32::EPSILON, ..Crop::default() };
+        assert_eq!(rounded.dragged((0, 0), (0.1, 0.0), None).pixels((200, 100)), (0, 0, 200, 100));
     }
 }

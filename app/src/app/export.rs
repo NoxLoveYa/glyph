@@ -16,6 +16,10 @@ impl App {
                 || studio.get_cropping()
                 || studio.get_kind() == Kind::Camera;
             if studio.get_open() && !busy {
+                // Or "This frame" would be another one by the time it is saved.
+                if studio.get_kind() == Kind::Video && studio.get_playing() {
+                    self.toggle_playing();
+                }
                 self.say_export(studio);
                 studio.set_asking_export(true);
             }

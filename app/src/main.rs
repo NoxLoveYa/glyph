@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLockWriteGuard},
     time::Duration,
@@ -35,6 +35,7 @@ const FILES: &[&str] = &[
 
 thread_local! {
     static RESIZING: RefCell<Option<RwLockWriteGuard<'static, ()>>> = const { RefCell::new(None) };
+    static RESIZES: Cell<u32> = const { Cell::new(0) };
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -205,8 +206,14 @@ fn resizing() {
     RESIZING.with_borrow_mut(|held| {
         held.get_or_insert_with(|| SUBMITTING.write().unwrap_or_else(PoisonError::into_inner));
     });
-    // A covered window is not drawn.
-    slint::Timer::single_shot(Duration::from_millis(50), || drop(RESIZING.take()));
+    // A covered window is not drawn. Only the last resize lets go, or one before would while this one is not drawn yet.
+    let last = RESIZES.get().wrapping_add(1);
+    RESIZES.set(last);
+    slint::Timer::single_shot(Duration::from_millis(50), move || {
+        if RESIZES.get() == last {
+            RESIZING.take();
+        }
+    });
 }
 
 /// The timeline, the camera, and saving what moves.
