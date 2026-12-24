@@ -1,0 +1,35 @@
+# The installer window of native-ui-kit (its `installer/`, v2.5.0). What is Glyph's own is in app.iss; in src/words.rs
+# only the sentence about an open app differs, since Glyph cannot be told to quit.
+[package]
+name = "glyph-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nuk = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.5.0" }
+nuk-desktop = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.5.0" }
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+nuk-build = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.5.0" }
+winresource = { version = "0.1", default-features = false }
+
+# For the tests.
+[dev-dependencies]
+nuk = { git = "https://github.com/NoxLoveYa/native-ui-kit", tag = "v2.5.0", features = ["testing"] }

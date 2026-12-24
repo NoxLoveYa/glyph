@@ -1,16 +1,22 @@
 [workspace]
 resolver = "3"
-members = ["engine", "app"]
+members = ["engine", "app", "installer"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 # The same wgpu as Slint's `unstable-wgpu-30`: the window shows the engine's textures.
 wgpu = "30.0.2"
+
+# No symbols: the exe then holds no path of a PDB file.
+[profile.release]
+lto = "thin"
+strip = true
 
 [profile.dev]
 debug = "line-tables-only"
