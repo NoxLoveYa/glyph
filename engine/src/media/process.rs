@@ -59,7 +59,7 @@ fn answer(command: &mut Command, patience: Duration) -> Option<String> {
     // Read meanwhile: with a full pipe it would never end.
     let (send, read) = channel();
     std::thread::spawn(move || send.send(tail(stdout)));
-    let said = read.recv_timeout(patience).ok();
+    let said = read.recv_timeout(until.saturating_duration_since(Instant::now())).ok();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return said.filter(|_| status.success()),
@@ -200,7 +200,7 @@ impl Cancellers {
         Ok(spawned)
     }
 
-    /// `Command::output`, which a cancel ends. All that FFmpeg says is kept.
+    /// `Command::output`, which a cancel ends. All that FFmpeg says is kept; a pipe that can't be read is an error.
     pub(super) fn output(&self, command: &mut Command) -> Result<Output, Error> {
         let (canceller, mut stdout, mut stderr) = {
             let mut all = self.all();
@@ -217,14 +217,19 @@ impl Cancellers {
         // Both at once: FFmpeg may fill the one while the other is waited for.
         let said = std::thread::spawn(move || {
             let mut said = Vec::new();
-            let _ = stderr.read_to_end(&mut said);
-            said
+            stderr.read_to_end(&mut said).map(|_| said)
         });
         let mut made = Vec::new();
-        let _ = stdout.read_to_end(&mut made);
-        let said = said.join().unwrap_or_default();
+        let read = stdout.read_to_end(&mut made);
+        // Closed before the wait: after a failed read FFmpeg could be waiting for ever to write more.
+        drop(stdout);
+        let said = said.join().unwrap_or_else(|_| Err(std::io::Error::other("the reading of stderr panicked")));
         let status = canceller.child().wait().map_err(|e| Error::new(NOT_STARTED, e))?;
-        Ok(Output { status, stdout: made, stderr: said })
+        match read.and(said) {
+            Ok(said) => Ok(Output { status, stdout: made, stderr: said }),
+            Err(_) if canceller.cancelled() => Err(given_up()),
+            Err(e) => Err(Error::new(NOT_STARTED, e)),
+        }
     }
 
     fn all(&self) -> MutexGuard<'_, (bool, Vec<Canceller>)> {
