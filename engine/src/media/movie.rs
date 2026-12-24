@@ -284,7 +284,8 @@ impl Movie {
         let seconds = self.frames as f64 * f64::from(self.rate.1) / f64::from(self.rate.0);
         // AAC and MP3 play everywhere and are copied; so would others be, but not every player knows them.
         let copy: &[&str] = &["-c:a", "copy"];
-        let encode: &[&str] = &["-c:a", "aac", "-b:a", "192k"];
+        // Not the coder FFmpeg 9.1 takes by itself (nmr): on some sounds it never ends.
+        let encode: &[&str] = &["-c:a", "aac", "-aac_coder", "twoloop", "-b:a", "192k"];
         // Not from a place within: a copy takes sound from before it along, which not every player leaves out.
         let as_it_is = sound.from == 0.0 && matches!(codec.as_str(), "aac" | "mp3");
         let ways = if as_it_is { vec![copy, encode] } else { vec![encode] };
