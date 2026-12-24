@@ -17,7 +17,13 @@ const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppId}_is1';
   SharingViolation = 32;
   InvalidHandle = $FFFFFFFF;
+  InvalidAttributes = $FFFFFFFF;
   ReparsePoint = $400;
+  FileNotFound = 2;
+  PathNotFound = 3;
+
+type
+  TThere = (ThereNothing, ThereFolder, ThereLink, ThereFile, ThereUnknown);
 
 var
   DeletesData: Boolean;
@@ -27,6 +33,8 @@ function CreateFile(Name: String; Access, Share, Security, Creation, Flags, Temp
 external 'CreateFileW@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): Boolean;
 external 'CloseHandle@kernel32.dll stdcall';
+function FileAttributes(Name: String): Cardinal;
+external 'GetFileAttributesW@kernel32.dll stdcall';
 
 { Adds a line to the file the window made for it (/WINDOWFILE=) and reads. Without one, nobody listens. }
 procedure TellWindow(const Line: String);
@@ -55,16 +63,31 @@ begin
   TellWindow('say ' + Sentence);
 end;
 
-function IsLink(const Path: String): Boolean;
+{ What stands at a path, the link itself and not what it leads to. FindFirst would not do: it needs to list the folder
+  above, and failing to look must not pass for a plain folder. }
+function Look(const Path: String): TThere;
 var
-  Found: TFindRec;
+  Attributes: Cardinal;
+  Error: Longint;
 begin
-  Result := FindFirst(Path, Found);
-  if Result then
+  Attributes := FileAttributes(Path);
+  if Attributes = InvalidAttributes then
   begin
-    Result := Found.Attributes and ReparsePoint <> 0;
-    FindClose(Found);
-  end;
+    Error := DLLGetLastError;
+    if (Error = FileNotFound) or (Error = PathNotFound) then
+      Result := ThereNothing
+    else
+    begin
+      Log('Not looked at: ' + Path + ': ' + SysErrorMessage(Error));
+      Result := ThereUnknown;
+    end;
+  end
+  else if Attributes and ReparsePoint <> 0 then
+    Result := ThereLink
+  else if Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+    Result := ThereFolder
+  else
+    Result := ThereFile;
 end;
 
 { Inno Setup would replace and delete files through a folder of the app that is a link, wherever it leads. The link goes,
@@ -79,13 +102,25 @@ begin
   begin
     Path := ExpandConstant('{app}\') + Copy(Rest, 1, Pos('|', Rest) - 1);
     Delete(Rest, 1, Pos('|', Rest));
-    if IsLink(Path) then
-    begin
-      Result := RemoveDir(Path);
-      if Result then
-        Log('Removed the link ' + Path)
-      else
-        SayWhy(Path + ' is a link that can''t be removed. Delete it, then try again.');
+    case Look(Path) of
+      ThereLink:
+        begin
+          Result := RemoveDir(Path);
+          if Result then
+            Log('Removed the link ' + Path)
+          else
+            SayWhy(Path + ' is a link that can''t be removed. Delete it, then try again.');
+        end;
+      ThereFile:
+        begin
+          Result := False;
+          SayWhy(Path + ' is a file where a folder belongs. Delete it, then try again.');
+        end;
+      ThereUnknown:
+        begin
+          Result := False;
+          SayWhy('Windows won''t let setup check ' + Path + '. Fix its permissions or delete it, then try again.');
+        end;
     end;
   end;
 end;
@@ -183,7 +218,7 @@ begin
   if not CloseApp then
     Result := '{#AppName} is still in use. Close it, then try again.'
   else if not UnlinkFolders then
-    Result := 'A link in the folder of {#AppName} can''t be removed.';
+    Result := 'A folder of {#AppName} can''t be checked, or is in the way.';
 end;
 
 <event('CurInstallProgressChanged')>
@@ -270,13 +305,13 @@ begin
 end;
 
 { Only the app's own files go, then the folder if that left it empty: somebody may have saved a picture there. A folder
-  inside is not entered. A data folder that is a link stays, with what is behind it. }
+  inside is not entered. A data folder that is a link, or that can't be looked at, stays, with what is behind it. }
 procedure DeleteData(const Data: String);
 var
   Found: TFindRec;
   Kept: Boolean;
 begin
-  Kept := IsLink(Data);
+  Kept := Look(Data) <> ThereFolder;
   if not Kept and FindFirst(Data + '\*', Found) then
     try
       repeat
