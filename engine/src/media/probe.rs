@@ -1,10 +1,12 @@
 //! What a file is, by its content: a still picture or something that moves.
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use super::UNREADABLE;
 use super::picture::unreadable;
-use super::process::{Canceller, ffmpeg, input, open, spawn_error};
+use super::process::{Canceller, Cancellers, ffmpeg, input, open};
 use crate::Error;
 
 /// Used where a file says nothing usable about its frame rate.
@@ -58,6 +60,11 @@ struct Info {
 }
 
 pub fn probe(path: &Path) -> Result<Media, Error> {
+    probe_with(path, &Cancellers::default())
+}
+
+/// `probe`, which a cancel of `cancel` ends with an error.
+pub fn probe_with(path: &Path, cancel: &Cancellers) -> Result<Media, Error> {
     let file = open(path)?;
     let mut command = ffmpeg();
     // One thread: starting more takes longer than the two frames.
@@ -65,7 +72,7 @@ pub fn probe(path: &Path) -> Result<Media, Error> {
     input(&mut command, file);
     // Two frames tell a picture from a video, and their size is the size after turning.
     command.args(["-map", "0:V:0", "-frames:v", "2", "-fps_mode", "passthrough", "-f", "framecrc", "pipe:1"]);
-    let output = command.output().map_err(spawn_error)?;
+    let output = cancel.output(&mut command)?;
     let log = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {
         return Err(unreadable(format!("{}: {log}", output.status)));
@@ -97,7 +104,7 @@ pub fn probe(path: &Path) -> Result<Media, Error> {
     let duration = info.duration.filter(|d| (0.001..1e6).contains(d));
     let duration = match duration {
         Some(duration) => Some(duration),
-        None => measure(path)?,
+        None => measure(path, cancel)?,
     };
     Ok(Media::Video(Clip {
         width,
@@ -122,15 +129,21 @@ pub(super) fn sound_codec(path: &Path, canceller: &Canceller) -> Option<String> 
 }
 
 /// The length of the pictures, for a file that doesn't say: every packet is read, none is decoded.
-fn measure(path: &Path) -> Result<Option<f64>, Error> {
+fn measure(path: &Path, cancel: &Cancellers) -> Result<Option<f64>, Error> {
     let mut command = ffmpeg();
     input(&mut command, open(path)?);
-    command.args(["-map", "0:V:0", "-c", "copy", "-f", "framecrc", "pipe:1"]);
-    let output = command.output().map_err(spawn_error)?;
-    let times = parse_frames(&String::from_utf8_lossy(&output.stdout)).times;
-    let start = times.first().map_or(0.0, |&(start, _)| start);
-    let end = times.iter().map(|&(time, length)| time + length).fold(start, f64::max);
-    Ok(Some(end - start).filter(|d| (0.001..1e6).contains(d)))
+    command.args(["-map", "0:V:0", "-c", "copy", "-f", "framecrc", "pipe:1"]).stdout(Stdio::piped());
+    let (_process, _, stdout) = cancel.spawn(&mut command)?;
+    // A line at a time: a long file has millions of packets.
+    let mut frames = Frames::default();
+    let (mut start, mut end) = (None, 0.0_f64);
+    for line in BufReader::new(stdout.expect("stdout is piped")).lines().map_while(Result::ok) {
+        if let Some((time, length)) = frames.line(&line) {
+            start.get_or_insert(time);
+            end = end.max(time + length);
+        }
+    }
+    Ok(start.map(|start| end - start).filter(|d| (0.001..1e6).contains(d)))
 }
 
 /// Only the lines FFmpeg itself starts: what a file says about itself is printed further in.
@@ -172,31 +185,42 @@ struct Frames {
     size: (u32, u32),
     /// The width of a pixel by its height.
     aspect: Option<f64>,
+    /// The unit of the times, in seconds.
+    unit: f64,
     /// When each starts and how long it lasts, in seconds.
     times: Vec<(f64, f64)>,
 }
 
-/// FFmpeg's `framecrc`: a header with the size and the unit of time, then a line for every frame.
-fn parse_frames(text: &str) -> Frames {
-    let mut frames = Frames::default();
-    let ratio = |text: &str, separator| {
-        let (over, under) = text.trim().split_once(separator)?;
-        let value = over.parse::<f64>().ok()? / under.parse::<f64>().ok()?;
-        (value.is_finite() && value > 0.0).then_some(value)
-    };
-    let mut unit = 0.0;
-    for line in text.lines() {
+impl Frames {
+    /// Takes a line of FFmpeg's `framecrc`: a header with the size and the unit of time, then a line for every frame.
+    /// For a frame, when it starts and how long it lasts.
+    fn line(&mut self, line: &str) -> Option<(f64, f64)> {
+        let ratio = |text: &str, separator| {
+            let (over, under) = text.trim().split_once(separator)?;
+            let value = over.parse::<f64>().ok()? / under.parse::<f64>().ok()?;
+            (value.is_finite() && value > 0.0).then_some(value)
+        };
         if let Some(value) = line.strip_prefix("#tb 0:") {
-            unit = ratio(value, '/').unwrap_or(0.0);
+            self.unit = ratio(value, '/').unwrap_or(0.0);
         } else if let Some(value) = line.strip_prefix("#dimensions 0:") {
             if let Some((width, height)) = value.trim().split_once('x') {
-                frames.size = (width.parse().unwrap_or(0), height.parse().unwrap_or(0));
+                self.size = (width.parse().unwrap_or(0), height.parse().unwrap_or(0));
             }
         } else if let Some(value) = line.strip_prefix("#sar 0:") {
-            frames.aspect = ratio(value, '/');
+            self.aspect = ratio(value, '/');
         } else if line.starts_with("0,") {
-            let mut fields = line.split(',').skip(2).map(|f| f.trim().parse::<f64>().unwrap_or(0.0) * unit);
-            frames.times.push((fields.next().unwrap_or(0.0), fields.next().unwrap_or(0.0)));
+            let mut fields = line.split(',').skip(2).map(|f| f.trim().parse::<f64>().unwrap_or(0.0) * self.unit);
+            return Some((fields.next().unwrap_or(0.0), fields.next().unwrap_or(0.0)));
+        }
+        None
+    }
+}
+
+fn parse_frames(text: &str) -> Frames {
+    let mut frames = Frames::default();
+    for line in text.lines() {
+        if let Some(time) = frames.line(line) {
+            frames.times.push(time);
         }
     }
     frames

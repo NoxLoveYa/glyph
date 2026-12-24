@@ -16,9 +16,9 @@ mod video;
 
 pub use camera::{Camera, cameras};
 pub use movie::{Movie, Saved};
-pub use picture::{read_picture, write_png};
-pub use probe::{Clip, Media, probe};
-pub use process::Canceller;
+pub use picture::{read_picture, read_picture_with, write_png};
+pub use probe::{Clip, Media, probe, probe_with};
+pub use process::{Canceller, Cancellers};
 pub use video::Video;
 
 const MOST_PIXELS: u64 = 100_000_000;
@@ -33,3 +33,4 @@ const UNSAVED_VIDEO: &str = "Glyph couldn't save the video. Check that the disk 
 const BROKEN: &str = "Glyph couldn't read the rest of this video. The file may be damaged; try another copy.";
 const NO_CAMERA: &str =
     "Glyph can't use this camera. Check that it's plugged in and that no other app is using it, then try again.";
+const NO_PICTURE: &str = "The camera sends no picture. Check that no other app is using it, then try again.";

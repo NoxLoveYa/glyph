@@ -1,14 +1,14 @@
 //! Webcams, through FFmpeg's DirectShow.
 
 use std::io::BufReader;
-use std::process::{ChildStdout, Command};
+use std::process::{ChildStdout, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::picture::scale_to_fit;
-use super::process::{Process, ffmpeg, spawn_error};
+use super::process::{Cancellers, Process, ffmpeg};
 use super::video::{Source, Video, output_pictures};
-use super::{NO_CAMERA, pam};
+use super::{NO_CAMERA, NO_PICTURE, pam};
 use crate::{Error, Frame};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -19,11 +19,21 @@ pub struct Camera {
     id: String,
 }
 
+/// So long a camera has for its first frame.
+const FIRST_FRAME: Duration = Duration::from_secs(15);
+
+impl Camera {
+    /// What tells it from the others, also from one of the same name, and from one run of the app to the next.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 /// The webcams there are.
-pub fn cameras() -> Result<Vec<Camera>, Error> {
+pub fn cameras(cancel: &Cancellers) -> Result<Vec<Camera>, Error> {
     let mut command = ffmpeg();
-    command.args(["-loglevel", "info", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]);
-    let output = command.output().map_err(spawn_error)?;
+    command.args(["-loglevel", "info", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]).stdin(Stdio::null());
+    let output = cancel.output(&mut command)?;
     Ok(parse_cameras(&String::from_utf8_lossy(&output.stderr)))
 }
 
@@ -55,6 +65,8 @@ fn parse_cameras(log: &str) -> Vec<Camera> {
 pub(super) struct Newest {
     slot: Mutex<Slot>,
     changed: Condvar,
+    /// How long the first one is waited for.
+    patience: Duration,
 }
 
 #[derive(Default)]
@@ -62,6 +74,8 @@ struct Slot {
     frame: Frame,
     seconds: f64,
     fresh: bool,
+    /// One has come.
+    seen: bool,
     /// Set once no more will come.
     end: Option<Result<(), String>>,
 }
@@ -75,7 +89,7 @@ impl Newest {
                 Ok(true) => {
                     let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
                     std::mem::swap(&mut slot.frame, &mut frame);
-                    (slot.seconds, slot.fresh) = (started.elapsed().as_secs_f64(), true);
+                    (slot.seconds, slot.fresh, slot.seen) = (started.elapsed().as_secs_f64(), true, true);
                     self.changed.notify_all();
                 }
                 Ok(false) => break Ok(()),
@@ -93,7 +107,18 @@ impl Newest {
         }
         let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let waiting = |slot: &mut Slot| !slot.fresh && slot.end.is_none();
-        let mut slot = self.changed.wait_while(slot, waiting).unwrap_or_else(PoisonError::into_inner);
+        let mut slot = if slot.seen {
+            self.changed.wait_while(slot, waiting).unwrap_or_else(PoisonError::into_inner)
+        } else {
+            let waited = self.changed.wait_timeout_while(slot, self.patience, waiting);
+            let (slot, waited) = waited.unwrap_or_else(PoisonError::into_inner);
+            if waited.timed_out() && !canceller.cancelled() {
+                drop(slot);
+                canceller.cancel();
+                return Err(Error::new(NO_PICTURE, format!("no frame in {:?}", self.patience)));
+            }
+            slot
+        };
         if canceller.cancelled() {
             return Ok(None);
         }
@@ -113,19 +138,20 @@ impl Newest {
 
 impl Video {
     /// The camera's newest frames, their longest side at most `most`. Times count from now.
-    pub fn camera(camera: &Camera, most: u32) -> Result<Self, Error> {
+    /// The camera is not switched on once `cancel` is cancelled, and is switched off by that.
+    pub fn camera(camera: &Camera, most: u32, cancel: &Cancellers) -> Result<Self, Error> {
         let mut command = ffmpeg();
         command.args(["-f", "dshow", "-rtbufsize", "64M", "-fflags", "nobuffer", "-flags", "low_delay", "-i"]);
         command.arg(format!("video={}", camera.id)).args(["-map", "0:V:0", "-vf", &scale_to_fit(most)]);
-        Self::live(command)
+        Self::live(command, FIRST_FRAME, cancel)
     }
 
     /// Reads a source that doesn't wait for its reader.
-    fn live(mut command: Command) -> Result<Self, Error> {
+    fn live(mut command: Command, patience: Duration, cancel: &Cancellers) -> Result<Self, Error> {
         output_pictures(&mut command);
-        let (process, _, stdout) = Process::spawn(&mut command)?;
+        let (process, _, stdout) = cancel.spawn(&mut command)?;
         let pipe = BufReader::new(stdout.expect("stdout is piped"));
-        let newest = Arc::new(Newest::default());
+        let newest = Arc::new(Newest { patience, ..Newest::default() });
         let filled = newest.clone();
         std::thread::spawn(move || filled.fill(pipe));
         Ok(Self { process, source: Source::Camera(newest) })
@@ -134,6 +160,8 @@ impl Video {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::channel;
+
     use super::*;
 
     #[test]
@@ -161,7 +189,7 @@ mod tests {
         let mut command = ffmpeg();
         let source = "color=black:s=8x8:r=25:d=2,format=gray,geq=lum='N*5'";
         command.args(["-f", "lavfi", "-i", source]);
-        let mut video = Video::live(command).unwrap();
+        let mut video = Video::live(command, FIRST_FRAME, &Cancellers::default()).unwrap();
         let Source::Camera(newest) = &video.source else { panic!("a live source") };
         // All of them have come before the first is asked for.
         let slot = newest.slot.lock().unwrap();
@@ -170,5 +198,36 @@ mod tests {
         assert!(video.read(&mut frame).unwrap().is_some());
         assert!(frame.rgba[0].abs_diff(245) <= 2, "frame 49, not {}", frame.rgba[0]);
         assert_eq!(video.read(&mut frame).unwrap(), None);
+    }
+
+    /// A camera that takes forever: frames that never come. Its stdin is what keeps it open.
+    fn silent() -> Command {
+        let mut command = ffmpeg();
+        command.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-video_size", "8x8", "-i", "pipe:0"]);
+        command.stdin(Stdio::piped());
+        command
+    }
+
+    #[test]
+    fn a_camera_given_up_on_is_not_switched_on() {
+        let cancel = Cancellers::default();
+        cancel.cancel();
+        // Had it been started, the error would be that there is no such program.
+        let started = Video::live(Command::new("no-such-program"), FIRST_FRAME, &cancel);
+        assert_eq!(started.err().unwrap().detail, "given up on");
+
+        // While the first frame is waited for.
+        let cancel = Cancellers::default();
+        let mut video = Video::live(silent(), Duration::from_secs(3600), &cancel).unwrap();
+        let (send, done) = channel();
+        std::thread::spawn(move || send.send(video.first(&mut Frame::default()).is_err()));
+        cancel.cancel();
+        assert_eq!(done.recv_timeout(Duration::from_secs(60)), Ok(true));
+    }
+
+    #[test]
+    fn a_camera_that_sends_nothing_is_not_waited_for_forever() {
+        let mut video = Video::live(silent(), Duration::from_millis(100), &Cancellers::default()).unwrap();
+        assert_eq!(video.first(&mut Frame::default()).unwrap_err().message, NO_PICTURE);
     }
 }

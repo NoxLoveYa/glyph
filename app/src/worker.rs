@@ -61,7 +61,7 @@ pub enum Command {
     CardsNow,
     Save(Order, Arc<Job>),
     /// The frames come with their seconds.
-    Record(Receiver<(f64, Frame)>, Arc<Job>),
+    Record(Receiver<(f64, Arc<Frame>)>, Arc<Job>),
 }
 
 /// A file to make of the drawing.
@@ -81,7 +81,7 @@ pub struct Opened {
     /// Counts what was opened so far.
     pub id: u64,
     /// The first one, and its second.
-    pub frame: Frame,
+    pub frame: Arc<Frame>,
     pub seconds: f64,
     /// A video is read smaller than it is.
     pub size: (u32, u32),

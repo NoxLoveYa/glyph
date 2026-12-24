@@ -8,7 +8,7 @@ use super::camera::Newest;
 use super::picture::unreadable;
 use super::probe::{Clip, Seek};
 use super::process::{Canceller, Process, ffmpeg, input, open};
-use super::{BROKEN, pam};
+use super::{BROKEN, NO_CAMERA, UNREADABLE, pam};
 use crate::{Error, Frame};
 
 /// Seconds that a rough seek starts early.
@@ -113,6 +113,15 @@ impl Video {
                 }
             }
         }
+    }
+
+    /// The first frame of a source just opened: one that has none is an error, not an empty picture.
+    pub fn first(&mut self, frame: &mut Frame) -> Result<f64, Error> {
+        let none = match self.source {
+            Source::Camera(_) => NO_CAMERA,
+            Source::File { .. } => UNREADABLE,
+        };
+        self.read(frame)?.ok_or_else(|| Error::new(none, "no first frame"))
     }
 
     /// For ending the reading from another thread.

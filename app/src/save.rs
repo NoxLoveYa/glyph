@@ -190,7 +190,7 @@ pub fn save(tools: &Tools, order: &Order, job: &Job, tell: &(impl Fn(Progress) +
 /// Goes on until no more frames can come. They have the seconds they came at.
 pub fn record(
     tools: &Tools,
-    frames: &Receiver<(f64, Frame)>,
+    frames: &Receiver<(f64, Arc<Frame>)>,
     job: &Job,
     tell: &impl Fn(Progress),
 ) -> Result<Saved, Error> {

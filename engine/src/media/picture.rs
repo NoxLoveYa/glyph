@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::process::{ffmpeg, input, open, spawn_error};
+use super::process::{Cancellers, ffmpeg, input, open, spawn_error};
 use super::temporary::Temporary;
 use super::{MOST_PIXELS, NOT_STARTED, TOO_LARGE, UNREADABLE, UNSAVED, pam};
 use crate::{Error, Frame};
@@ -12,12 +12,17 @@ use crate::{Error, Frame};
 /// The first picture in a file, upright, its longest side at most `most` pixels.
 // shortcut: AVIF transparency is a second stream and is lost; merge it in when someone needs it.
 pub fn read_picture(path: &Path, most: u32) -> Result<Frame, Error> {
+    read_picture_with(path, most, &Cancellers::default())
+}
+
+/// `read_picture`, which a cancel of `cancel` ends with an error.
+pub fn read_picture_with(path: &Path, most: u32, cancel: &Cancellers) -> Result<Frame, Error> {
     let file = open(path)?;
     let mut command = ffmpeg();
     input(&mut command, file);
     command.args(["-frames:v", "1", "-vf", &scale_to_fit(most), "-pix_fmt", "rgba"]);
     command.args(["-c:v", "pam", "-f", "image2pipe", "pipe:1"]);
-    let output = command.output().map_err(spawn_error)?;
+    let output = cancel.output(&mut command)?;
 
     let log = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() {

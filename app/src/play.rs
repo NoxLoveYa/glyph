@@ -2,13 +2,14 @@
 //! ready. A camera has no clock: its newest frame is the one to show.
 
 use std::{
+    path::Path,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc::SyncSender},
     time::{Duration, Instant},
 };
 
 use engine::{
     Error, Frame,
-    media::{Camera, Canceller, Clip, Video},
+    media::{Camera, Canceller, Cancellers, Clip, Video},
 };
 
 /// A file that is read slower than it plays goes on where the clock is once it is this far behind.
@@ -80,7 +81,8 @@ pub struct Slot {
 }
 
 pub struct Moment {
-    pub frame: Frame,
+    /// Shared, not copied: the recorder of a camera takes it too.
+    pub frame: Arc<Frame>,
     pub seconds: f64,
     /// Not the one after the last: nothing of that is to be kept.
     pub fresh: bool,
@@ -116,7 +118,7 @@ pub struct Wanted {
     /// The longest side of the frames.
     pub most: u32,
     /// Takes the frames of a camera with their times too.
-    pub recorder: Option<SyncSender<(f64, Frame)>>,
+    pub recorder: Option<SyncSender<(f64, Arc<Frame>)>>,
     clock: Clock,
     /// The second of the frame shown last.
     at: f64,
@@ -187,6 +189,7 @@ impl Player {
                 }
                 match read {
                     Ok(Some(seconds)) => {
+                        let frame = Arc::new(frame);
                         if let Some(recorder) = &wanted.recorder {
                             // One that finds no room is made up for by the one before it.
                             let _ = recorder.try_send((seconds, frame.clone()));
@@ -297,10 +300,11 @@ pub struct Reel {
 
 impl Reel {
     /// With its first frame.
-    pub fn open(clip: Clip, most: u32) -> Result<(Self, Frame), Error> {
+    pub fn open(clip: Clip, most: u32, cancel: &Cancellers) -> Result<(Self, Frame), Error> {
         let mut video = Video::open(&clip, 0.0, most)?;
+        cancel.add(video.canceller());
         let mut first = Frame::default();
-        let seconds = video.read(&mut first)?.unwrap_or(0.0);
+        let seconds = video.first(&mut first)?;
         let long = f64::from(clip.rate.1) / f64::from(clip.rate.0);
         let frame = Frame::default();
         Ok((Self { clip, most, long, video: Some(video), ahead: None, frame, seconds, ended: false }, first))
@@ -471,7 +475,7 @@ fn run(shared: &Shared, mut reel: Reel, slot: &Slot, ready: &impl Fn(), tell: &i
                     }
                     drop(wanted);
                     shown = Instant::now();
-                    let frame = std::mem::take(&mut reel.frame);
+                    let frame = Arc::new(std::mem::take(&mut reel.frame));
                     if slot.put(Moment { frame, seconds: reel.seconds, fresh: landing }) {
                         ready();
                     }
@@ -503,32 +507,34 @@ fn run(shared: &Shared, mut reel: Reel, slot: &Slot, ready: &impl Fn(), tell: &i
 /// A camera that is on.
 pub struct Live {
     video: Video,
-    /// Debug builds take a video file for a camera: the file, and the time its first frame came.
-    file: Option<(Clip, Instant, f64)>,
+    /// Debug builds take a video file for a camera: the file, the time its first frame came, and its longest side.
+    file: Option<(Clip, Instant, f64, u32)>,
 }
 
 impl Live {
-    /// With its first frame.
-    pub fn open(source: &Lens, most: u32) -> Result<(Self, Frame), Error> {
+    /// With its first frame. A cancel of `cancel` keeps the camera off, or switches it off again.
+    pub fn open(source: &Lens, most: u32, cancel: &Cancellers) -> Result<(Self, Frame), Error> {
         let mut live = match source {
-            Lens::Camera(camera) => Self { video: Video::camera(camera, most)?, file: None },
+            Lens::Camera(camera) => Self { video: Video::camera(camera, most, cancel)?, file: None },
             Lens::File(_, clip) => {
-                Self { video: Video::open(clip, 0.0, most)?, file: Some((clip.clone(), Instant::now(), 0.0)) }
+                let video = Video::open(clip, 0.0, most)?;
+                cancel.add(video.canceller());
+                Self { video, file: Some((clip.clone(), Instant::now(), 0.0, most)) }
             }
         };
         let mut frame = Frame::default();
-        live.read(&mut frame)?;
+        live.video.first(&mut frame)?;
         Ok((live, frame))
     }
 
     fn read(&mut self, frame: &mut Frame) -> Result<Option<f64>, Error> {
-        let Some((clip, started, before)) = &mut self.file else { return self.video.read(frame) };
+        let Some((clip, started, before, most)) = &mut self.file else { return self.video.read(frame) };
         let seconds = match self.video.read(frame)? {
             Some(seconds) => seconds,
             None if self.video.canceller().cancelled() => return Ok(None),
             None => {
                 *before = started.elapsed().as_secs_f64();
-                self.video = Video::open(clip, 0.0, frame.width.max(frame.height))?;
+                self.video = Video::open(clip, 0.0, *most)?;
                 self.video.read(frame)?.unwrap_or(0.0)
             }
         };
@@ -543,7 +549,7 @@ impl Live {
 #[derive(Clone)]
 pub enum Lens {
     Camera(Camera),
-    /// Only debug builds make one.
+    /// The path of a file. Only debug builds make one.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     File(String, Clip),
 }
@@ -552,9 +558,35 @@ impl Lens {
     pub fn name(&self) -> &str {
         match self {
             Self::Camera(camera) => &camera.name,
-            Self::File(name, _) => name,
+            Self::File(path, _) => Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path),
         }
     }
+
+    /// Tells it from every other, also from one of the same name.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Camera(camera) => camera.id(),
+            Self::File(path, _) => path,
+        }
+    }
+}
+
+/// What cameras of these names are called: the second of a name is "W4GS (2)".
+pub fn labels(names: &[&str]) -> Vec<String> {
+    let label = |(i, name): (usize, &&str)| match names[..i].iter().filter(|other| *other == name).count() {
+        0 => name.to_string(),
+        before => format!("{name} ({})", before + 1),
+    };
+    names.iter().enumerate().map(label).collect()
+}
+
+/// Which of these cameras, each with its id and name, is the one used last: by its id, else by its name where only one
+/// has it, as settings from before the ids say it.
+pub fn known(cameras: &[(&str, &str)], last: &str) -> Option<usize> {
+    cameras.iter().position(|(id, _)| *id == last).or_else(|| {
+        let mut named = (0..cameras.len()).filter(|&i| cameras[i].1 == last);
+        named.next().filter(|_| named.next().is_none())
+    })
 }
 
 /// The longest side to read a picture at that has one of `longest` pixels, where so many columns go across `width` of
@@ -562,7 +594,8 @@ impl Lens {
 /// again.
 pub fn most(longest: u32, width: u32, columns: u32) -> u32 {
     let needed = u64::from(columns * 4) * u64::from(longest) / u64::from(width.max(1));
-    (needed as u32).clamp(1, 8192).next_multiple_of(640).max(1280)
+    // Rounded first: the step above 8192 is more than a GPU takes.
+    (needed.min(8192) as u32).next_multiple_of(640).clamp(1280, 8192)
 }
 
 /// "1:02:03"; with tenths where the whole is less than a minute.
@@ -602,6 +635,15 @@ mod tests {
         let due = |frame| due(frame, 0.04, 3.25);
         assert_eq!(due(3.5), Due::In(Duration::from_millis(250)));
         assert_eq!((due(3.22), due(3.2), due(2.2)), (Due::Now, Due::Past, Due::Lost));
+    }
+
+    #[test]
+    fn a_camera_is_found_by_its_id_and_twins_are_told_apart() {
+        assert_eq!(labels(&["W4GS", "Cam", "W4GS"]), ["W4GS", "Cam", "W4GS (2)"]);
+        let cameras = [("a", "W4GS"), ("b", "Cam"), ("c", "W4GS")];
+        assert_eq!((known(&cameras, "c"), known(&cameras, "Cam")), (Some(2), Some(1)));
+        assert_eq!(known(&cameras, "W4GS"), None, "which of the two is asked again");
+        assert_eq!(most(20_000, 1920, 2000), 8192, "what a GPU takes");
     }
 
     #[test]
