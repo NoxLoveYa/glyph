@@ -211,11 +211,15 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   `Cancellers`, cancelled when something else is opened and on close: after that no camera is switched on for it. A camera
   that sends nothing for 15 s is given up on.
 - A camera is chosen and remembered by its id; two of one name are shown as "name" and "name (2)".
-- A recording is never lost: whatever ends it, it is saved, and it can't be cancelled. It keeps the size, crop and turn it
-  started with; the look may change until it is stopped. A look that can't be drawn is passed over.
+- A recording is never lost: whatever ends it, it is saved, and it can't be cancelled. It keeps the size, crop and turn of
+  the view there was when Record was pressed; the look may change until it is stopped, and only changes how it is drawn. A
+  look that can't be drawn is passed over.
 - A recording is written so that what is on the disk can be read when cut off (MP4 in fragments of a second; a GIF's
   frames in Matroska), and made into the usual file at the end. If that fails or the path can't be written, what there is
   stays: at the path, beside it under a free name, or in the videos folder.
+- What a recording that broke off was written to is removed only if it proves to hold no picture: it is empty, or FFmpeg
+  reads it without a complaint and finds none. One that can't be looked into (no FFmpeg, a file it can't read) is kept as
+  it is, under a free name in those places, over no file, and said.
 - `GLYPH_CAMERA` gives debug builds video files for cameras, with a `;` between them. Tests never open a real one.
 - What the user made is never lost: files are written beside and renamed, exports too; one that can't be parsed is renamed
   to `.bak` (then `.1.bak`) and said; one that can't be opened is not written. A new field needs a default
