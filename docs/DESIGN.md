@@ -48,7 +48,7 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()>;        // besid
 
 pub enum Program { Beside, Installed }                  // the FFmpeg next to the exe, or one on the PATH
 pub fn program() -> Option<(Program, Option<String>)>;  // and its version; starts it and waits 5 s at most, so
-                                                        // not on the UI thread
+                                                        // not on the UI thread. All it started ends with the question
 
 pub fn probe(path: &Path) -> Result<Media, Error>;       // by content; a file with one frame is a Picture
                                                         // `probe_with`, `read_picture_with`: with a `&Cancellers`
@@ -208,11 +208,12 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - All renderers share the one device Slint gives; several made side by side can hang while the drivers load. That goes for
   tests too.
 - A camera is only switched on by a click, and off when anything else opens. What is still being opened has a
-  `Cancellers`, cancelled when something else is opened and on close: after that no camera is switched on for it. A camera
-  that sends nothing for 15 s is given up on.
+  `Cancellers`, cancelled when something else is opened and on close, also a close that has to wait: after that no camera
+  is switched on for it. A camera that sends nothing for 15 s is given up on.
 - A camera is chosen and remembered by its id; two of one name are shown as "name" and "name (2)".
 - A recording is never lost: whatever ends it, it is saved, and it can't be cancelled. It keeps the size, crop and turn it
-  started with; the look may change until it is stopped. A look that can't be drawn is passed over.
+  started with, and undo and redo don't go to a step with others; the look may change until it is stopped. A look that
+  can't be drawn is passed over.
 - A recording is written so that what is on the disk can be read when cut off (MP4 in fragments of a second; a GIF's
   frames in Matroska), and made into the usual file at the end. If that fails or the path can't be written, what there is
   stays: at the path, beside it under a free name, or in the videos folder.
@@ -224,6 +225,8 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   `store::change`), waited for 300 ms at most; then nothing is written, and it is said. A change to `looks.json` starts
   from what the file has. Of `settings.json` the recent files and the font files do too, with what this window did to them
   since it last wrote (`store::Listed`), so nothing removed comes back; of all else the last window wins.
+- A file another window holds at the start is not one that can't be opened. Such settings are read at the first save that
+  gets them: the window takes and shows all it still has as a default, and writes only then (`Left::late`). Undo then starts anew.
 - Tests and photographs set `GLYPH_FOLDER`; they never touch the real folder.
 - The settings hold the theme and what Glyph is, nothing else. The theme is set before the first frame. Slint's
   Royalty-free licence 2.0 asks for its mark (`AboutSlint`, there) or for its badge on a public page (in the README);
