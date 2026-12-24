@@ -83,7 +83,7 @@ impl Job {
     }
 
     fn grid(&self, tools: &Tools, look: &Look, picture: (u32, u32)) -> Result<Grid, Error> {
-        let aspect = tools.fonts.aspect(&look.font, look.line_height)?;
+        let aspect = tools.fonts.aspect(look)?;
         let format = if self.gif() { Format::Gif } else { Format::Mp4 };
         Ok(export::grid(format, self.size, picture, look.columns, aspect))
     }
@@ -209,7 +209,7 @@ pub fn record(
         if times > 0 {
             let (look, turn) = job.view();
             let picture = turned(&frame, turn);
-            let aspect = tools.fonts.aspect(&look.font, look.line_height)?;
+            let aspect = tools.fonts.aspect(&look)?;
             let grid = largest((picture.width, picture.height), look.columns, aspect, size);
             drawer.renderer.set_picture(&picture);
             drawer.draw(&tools.fonts, &look, grid, true)?;

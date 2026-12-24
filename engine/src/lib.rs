@@ -5,6 +5,7 @@ pub mod font;
 pub mod grid;
 pub mod look;
 pub mod media;
+pub mod palettes;
 pub mod render;
 
 pub use error::Error;

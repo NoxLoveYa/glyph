@@ -6,6 +6,12 @@ use crate::look::{Font, Ink, Look};
 
 /// What follows the look's font where the reader doesn't have it.
 const FONTS: &str = r#"ui-monospace,"Cascadia Mono",Consolas,Menlo,"DejaVu Sans Mono",monospace"#;
+/// For dots and blocks. Windows 11 has the first, which has them all, and its blocks fill the line.
+const DRAWN_FONTS: &str = r#""Cascadia Mono","Cascadia Code","DejaVu Sans Mono",Menlo,monospace"#;
+/// Pixels: in the first of those a cell is 6 x 12 with what `OVERLAP` takes off.
+const DRAWN_SIZE: f32 = 10.6;
+/// How far each of them goes into the next, by its width, so that soft edges leave no lines between blocks.
+const OVERLAP: f32 = 0.034;
 
 /// `cells` are the colour and the place among `characters` of each cell, row by row. `aspect` is the height of a cell
 /// by its width.
@@ -14,21 +20,25 @@ pub(super) fn page(cells: &[u8], columns: u32, characters: &[char], look: &Look,
         Font::Named(name) => name.into(),
         Font::File(path) => path.file_stem().unwrap_or_default().to_string_lossy(),
     };
-    let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
-    let ink = match look.ink {
-        Ink::One(colour) => format!("color:{};", hex(colour)),
-        Ink::Picture => String::new(),
+    let (fonts, size, overlap) = if look.style.uses_font() {
+        (format!("\"{}\",{FONTS}", in_css(&name)), 10.0, 0.0)
+    } else {
+        (DRAWN_FONTS.into(), DRAWN_SIZE, OVERLAP)
     };
+    let spacing = if overlap > 0.0 { format!("letter-spacing:-{overlap}ch;") } else { String::new() };
+    let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+    let one = matches!(look.ink, Ink::One(_));
+    let ink = if let Ink::One(colour) = look.ink { format!("color:{};", hex(colour)) } else { String::new() };
     // `ch` is the width of a character in whichever font is used, so the cells keep their proportion. No ligatures:
     // each character has its cell.
     let mut page = format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Glyph</title><style>\n\
          body{{margin:0;background:{}}}\n\
-         pre{{margin:0;padding:16px;{ink}font-family:\"{}\",{FONTS};font-size:10px;line-height:{aspect:.4}ch;\
+         pre{{margin:0;padding:16px;{ink}font-family:{fonts};font-size:{size}px;line-height:{:.4}ch;{spacing}\
          font-variant-ligatures:none;font-kerning:none}}\n\
          </style></head><body><pre>",
         hex(look.ground),
-        in_css(&name),
+        aspect * (1.0 - overlap),
     );
     for (number, line) in cells.chunks_exact(columns as usize * 4).enumerate() {
         if number > 0 {
@@ -36,7 +46,7 @@ pub(super) fn page(cells: &[u8], columns: u32, characters: &[char], look: &Look,
         }
         let mut colour = None;
         for &[r, g, b, place] in line.as_chunks::<4>().0 {
-            if look.ink == Ink::Picture && colour != Some([r, g, b]) {
+            if !one && colour != Some([r, g, b]) {
                 if colour.is_some() {
                     page.push_str("</span>");
                 }

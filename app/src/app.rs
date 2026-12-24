@@ -83,8 +83,9 @@ struct State {
     looks: Vec<Named>,
     /// The size of their cards in pixels.
     card: (u32, u32),
-    font: Font,
-    /// The last one that could be drawn with.
+    /// As it was set last: its font, its dithering and its palette have no control that keeps them.
+    look: Look,
+    /// The last font that could be drawn with.
     good_font: Font,
     turn: Turn,
     /// While it is chosen: on the picture as it is turned, and where it was when it was grabbed.
@@ -141,7 +142,7 @@ impl App {
                 size: (1, 1),
                 looks: own.into_iter().chain(looks::built_in()).collect(),
                 card: (0, 0),
-                font: left.settings.look.font.clone(),
+                look: left.settings.look.clone(),
                 good_font: Look::default().font,
                 turn: Turn::default(),
                 crop: Crop::default(),
@@ -339,7 +340,7 @@ impl App {
                 // The full screen shows the same drawing, only larger.
                 state.choose_columns |= state.stage != stage && !studio.get_full();
                 state.stage = stage;
-                let mut look = look(studio, state.font.clone());
+                let mut look = look(studio, &state.look);
                 look.columns = studio.get_columns().round() as u32;
                 if studio.get_cropping() {
                     let edge = 2 * (stage.0.min(stage.1) / CROP_EDGE);
@@ -372,7 +373,7 @@ impl App {
     pub fn settled(&self, control: &str) {
         self.with(|studio| {
             let mut state = self.state();
-            let now = Settings { look: look(studio, state.font.clone()), turn: state.turn };
+            let now = Settings { look: look(studio, &state.look), turn: state.turn };
             state.history.step(now, control, Instant::now());
         });
         self.changed();
@@ -411,7 +412,7 @@ impl App {
         self.with(|studio| {
             {
                 let mut state = self.state();
-                state.font = look.font.clone();
+                state.look = look.clone();
                 state.turn = *turn;
                 state.choose_columns = true;
             }
@@ -423,6 +424,8 @@ impl App {
                 Style::Shape => 0,
                 Style::Shading => 1,
                 Style::Edges => 2,
+                Style::Dots => 3,
+                Style::Blocks => 4,
             });
             let set = SETS.iter().position(|set| *set == look.characters);
             studio.set_characters(set.unwrap_or(SETS.len()) as i32);
@@ -434,7 +437,7 @@ impl App {
             studio.set_contrast(look.contrast);
             studio.set_gamma(look.gamma);
             studio.set_invert(look.invert);
-            studio.set_one_colour(look.ink != Ink::Picture);
+            studio.set_one_colour(matches!(look.ink, Ink::One(_)));
             let colour = |[r, g, b]: [u8; 3]| Color::from_rgb_u8(r, g, b);
             if let Ink::One(ink) = look.ink {
                 studio.set_ink(colour(ink));
@@ -558,7 +561,7 @@ impl App {
 
     fn mark_look(&self, studio: &Studio) {
         let state = self.state();
-        let now = look(studio, state.font.clone());
+        let now = look(studio, &state.look);
         studio.set_look_in_use(row(state.looks.iter().position(|named| named.look == now)));
     }
 
@@ -580,7 +583,7 @@ impl App {
         {
             let mut state = self.state();
             let Some(Some(font)) = state.font_rows.get(i).cloned() else { return };
-            state.font = font;
+            state.look.font = font;
         }
         self.font_changed();
     }
@@ -588,7 +591,7 @@ impl App {
     pub fn open_font(&self, path: PathBuf) {
         {
             let mut state = self.state();
-            state.font = Font::File(path.clone());
+            state.look.font = Font::File(path.clone());
             if !state.left.font_files.contains(&path) {
                 state.left.font_files.insert(0, path);
             }
@@ -638,8 +641,8 @@ impl App {
     fn mark_font(&self) {
         self.with(|studio| {
             let state = self.state();
-            studio.set_font(font_name(&state.font));
-            studio.set_font_row(row(state.font_rows.iter().position(|font| font.as_ref() == Some(&state.font))));
+            studio.set_font(font_name(&state.look.font));
+            studio.set_font_row(row(state.font_rows.iter().position(|font| font.as_ref() == Some(&state.look.font))));
         });
     }
 
@@ -900,7 +903,7 @@ impl App {
     fn not_shown(&self, e: &Error) {
         let back = {
             let mut state = self.state();
-            let (font, good) = (state.font.clone(), state.good_font.clone());
+            let (font, good) = (state.look.font.clone(), state.good_font.clone());
             if font == good {
                 if state.failed.replace(e.message) != Some(e.message) {
                     fail(e);
@@ -911,7 +914,7 @@ impl App {
                 let text = format!("Glyph can't draw with {}. It uses {} instead.", font_name(&font), font_name(&good));
                 kit(|kit| kit.error(&text));
                 state.left.font_files.retain(|path| Font::File(path.clone()) != font);
-                state.font = good.clone();
+                state.look.font = good.clone();
                 state.history.amend(|now| now.look.font = good);
                 true
             }
@@ -1085,7 +1088,7 @@ fn picture(frame: &Frame) -> Image {
 }
 
 /// With 0 columns if they were not chosen by hand.
-fn look(studio: &Studio, font: Font) -> Look {
+fn look(studio: &Studio, kept: &Look) -> Look {
     let rgb = |colour: Color| [colour.red(), colour.green(), colour.blue()];
     let own = studio.get_own();
     let characters = match SETS.get(studio.get_characters().max(0) as usize) {
@@ -1099,16 +1102,23 @@ fn look(studio: &Studio, font: Font) -> Look {
         style: match studio.get_style() {
             0 => Style::Shape,
             1 => Style::Shading,
-            _ => Style::Edges,
+            2 => Style::Edges,
+            3 => Style::Dots,
+            _ => Style::Blocks,
         },
-        font,
+        font: kept.font.clone(),
         characters: characters.into(),
         line_height: studio.get_line_height(),
         exposure: studio.get_exposure(),
         contrast: studio.get_contrast(),
         gamma: studio.get_gamma(),
         invert: studio.get_invert(),
-        ink: if studio.get_one_colour() { Ink::One(rgb(studio.get_ink())) } else { Ink::Picture },
+        dithering: kept.dithering,
+        ink: match &kept.ink {
+            _ if studio.get_one_colour() => Ink::One(rgb(studio.get_ink())),
+            Ink::One(_) => Ink::Picture,
+            other => other.clone(),
+        },
         ground: rgb(studio.get_ground()),
     }
 }

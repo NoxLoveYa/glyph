@@ -13,7 +13,7 @@ use engine::{
     Error, Frame,
     font::Fonts,
     grid::Grid,
-    look::{Font, Look},
+    look::{Font, Look, Style},
     media::{Saved, write_png},
     render::Renderer,
 };
@@ -296,10 +296,13 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
     }
 }
 
+/// The style only if it has an atlas of its own; font, characters, line height and the size of a cell.
+type AtlasOf = (Option<Style>, Font, String, f32, (u32, u32));
+
 /// A renderer and what its atlas is of.
 pub struct Drawer {
     pub renderer: Renderer,
-    atlas: Option<(Font, String, f32, (u32, u32))>,
+    atlas: Option<AtlasOf>,
 }
 
 impl Drawer {
@@ -310,7 +313,8 @@ impl Drawer {
     /// `next` for the frame after the last one drawn.
     pub fn draw(&mut self, fonts: &Fonts, look: &Look, grid: Grid, next: bool) -> Result<wgpu::Texture, Error> {
         let cell = (grid.cell_width, grid.cell_height);
-        let wanted = (look.font.clone(), look.characters.clone(), look.line_height, cell);
+        let drawn = (!look.style.uses_font()).then_some(look.style);
+        let wanted = (drawn, look.font.clone(), look.characters.clone(), look.line_height, cell);
         if self.atlas.as_ref() != Some(&wanted) {
             self.renderer.set_atlas(&fonts.atlas(look, cell)?);
             self.atlas = Some(wanted);
@@ -390,9 +394,9 @@ impl Worker {
         let width = width.max(covering).min(4 * width) * CARD_TIMES;
         let columns = if look.columns == 0 { width / CARD_CELL } else { look.columns.min(width / LEAST_CARD_CELL) };
         let mut look = look.clone();
-        let aspect = self.fonts.aspect(&look.font, look.line_height).or_else(|_| {
+        let aspect = self.fonts.aspect(&look).or_else(|_| {
             look.font = Look::default().font;
-            self.fonts.aspect(&look.font, look.line_height)
+            self.fonts.aspect(&look)
         });
         let grid = Grid::new(picture, columns.max(1), aspect.ok()?, width);
         gpu.cards.set_atlas(&self.fonts.atlas(&look, (grid.cell_width, grid.cell_height)).ok()?);
@@ -502,12 +506,15 @@ impl Worker {
 
     fn aspect(&mut self, look: &Look) -> Result<f32, Error> {
         if let Some((font, line_height, aspect)) = &self.aspect
+            && look.style.uses_font()
             && (font, *line_height) == (&look.font, look.line_height)
         {
             return Ok(*aspect);
         }
-        let aspect = self.fonts.aspect(&look.font, look.line_height)?;
-        self.aspect = Some((look.font.clone(), look.line_height, aspect));
+        let aspect = self.fonts.aspect(look)?;
+        if look.style.uses_font() {
+            self.aspect = Some((look.font.clone(), look.line_height, aspect));
+        }
         Ok(aspect)
     }
 }

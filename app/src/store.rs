@@ -139,6 +139,14 @@ mod tests {
         let older: Left = load(&path).unwrap().unwrap();
         assert_eq!(older.settings.look, Look { contrast: 0.5, ..Look::default() }, "missing fields have defaults");
         assert_eq!(older.export, Choices { transparent: true, ..Choices::default() });
+        let before_dithering = r#"{ "columns": 80, "style": "Edges", "font": { "Named": "VT323" }, "characters": " .#",
+            "line_height": 0.8, "exposure": 0.0, "contrast": 0.0, "gamma": 1.0, "invert": true, "ink": { "One": [1, 2, 3] },
+            "ground": [4, 5, 6] }"#;
+        let look: Look = serde_json::from_str(before_dithering).unwrap();
+        assert_eq!(
+            (look.style, look.ink, look.dithering),
+            (Style::Edges, Ink::One([1, 2, 3]), Look::default().dithering)
+        );
         assert_eq!(
             serde_json::from_str::<Left>("{}").unwrap().export,
             Choices::default(),

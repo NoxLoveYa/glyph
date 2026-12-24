@@ -10,11 +10,14 @@ use crate::{
     Frame,
     font::Atlas,
     grid::Grid,
-    look::{Ink, Look, Style},
+    look::{Ink, Look, MOST_COLOURS, Style},
 };
 
 /// Samples of a cell, across and down: as `PER_CELL` in the shader.
 const PER_CELL: (u32, u32) = (4, 6);
+/// For each cell or dot when to take the next step up: blue noise (Ulichney's void and cluster), 64 x 64, so that it
+/// has neither a pattern nor clumps.
+const NOISE: &[u8; 64 * 64] = include_bytes!("shaders/noise.bin");
 const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The picture as it comes in.
@@ -29,6 +32,7 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     average: wgpu::RenderPipeline,
     gradient: wgpu::RenderPipeline,
+    detail: wgpu::RenderPipeline,
     choose: wgpu::RenderPipeline,
     paint: wgpu::RenderPipeline,
     original: wgpu::RenderPipeline,
@@ -38,6 +42,7 @@ pub struct Renderer {
     characters: Vec<char>,
     glyphs: wgpu::Buffer,
     atlas: wgpu::TextureView,
+    noise: wgpu::TextureView,
     /// A character and its colour for each cell of the last drawing.
     cells: wgpu::Texture,
     drawing: wgpu::Texture,
@@ -48,8 +53,14 @@ pub struct Renderer {
 }
 
 /// `Settings` of the shader. All of it is `f32`, so nothing has to be aligned but by the order.
-#[derive(Clone, Copy, Default)]
-struct Settings([f32; 28]);
+#[derive(Clone, Copy)]
+struct Settings([f32; 28 + 4 * MOST_COLOURS]);
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self([0.0; _])
+    }
+}
 
 impl Settings {
     /// For a pass that shrinks the picture to `size`.
@@ -66,7 +77,7 @@ impl Settings {
     }
 
     fn margin(mut self, margin: f32) -> Self {
-        self.0[26] = margin;
+        self.0[7] = margin;
         self
     }
 
@@ -137,6 +148,7 @@ impl Renderer {
                 entry(3, image(wgpu::TextureViewDimension::D2)),
                 entry(4, image(wgpu::TextureViewDimension::D2Array)),
                 entry(5, image(wgpu::TextureViewDimension::D2)),
+                entry(6, image(wgpu::TextureViewDimension::D2)),
             ],
         });
         let pipelines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -168,11 +180,13 @@ impl Renderer {
             })
         };
         let empty = texture(device, (1, 1), COLOUR);
+        let noise = texture(device, (64, 64), wgpu::TextureFormat::R8Unorm);
         let mut renderer = Self {
             device: device.clone(),
             queue: queue.clone(),
             average: pipeline("average", LIGHT),
             gradient: pipeline("gradient", LIGHT),
+            detail: pipeline("detail", LIGHT),
             choose: pipeline("choose", COLOUR),
             paint: pipeline("paint", COLOUR),
             original: pipeline("original", COLOUR),
@@ -187,11 +201,13 @@ impl Renderer {
                 mapped_at_creation: false,
             }),
             atlas: view(&empty),
+            noise: view(&noise),
             cells: empty.clone(),
             drawing: empty,
             painted: Settings::default(),
             drawn: None,
         };
+        renderer.upload(&noise, NOISE, 1);
         renderer.set_atlas(&Atlas {
             cell: (1, 1),
             characters: vec![' '],
@@ -258,7 +274,7 @@ impl Renderer {
         });
     }
 
-    /// The atlas must be of the same cells as `grid`. What is larger than a texture may be is cut off.
+    /// The atlas must be that of `look`, with the cells of `grid`. What is larger than a texture may be is cut off.
     pub fn draw(&mut self, look: &Look, grid: Grid) -> wgpu::Texture {
         self.drawn = None;
         self.draw_next(look, grid)
@@ -271,15 +287,25 @@ impl Renderer {
         let limit = self.device.limits().max_texture_dimension_2d;
         // Not by the cells' pixels: those cut the drawing below, and must not change which characters it has.
         let cells = (grid.columns.min(limit / PER_CELL.0), grid.rows.min(limit / PER_CELL.1));
-        let fine = (cells.0 * PER_CELL.0, cells.1 * PER_CELL.1);
+        let parts = match look.style {
+            Style::Dots => (2, 4),
+            Style::Blocks => (2, 2),
+            _ => PER_CELL,
+        };
+        let fine = (cells.0 * parts.0, cells.1 * parts.1);
         let settings = self.settings(look, grid);
 
         let samples = texture(&self.device, fine, LIGHT);
         let (level, shrink) = self.level(fine, settings);
         self.pass(&self.average, shrink, &[level], &samples);
-        let edges = texture(&self.device, if look.style == Style::Edges { fine } else { (1, 1) }, LIGHT);
-        if look.style == Style::Edges {
-            self.pass(&self.gradient, settings, &[&view(&samples)], &edges);
+        let around = match look.style {
+            Style::Shading | Style::Shape => None,
+            Style::Edges => Some(&self.gradient),
+            Style::Dots | Style::Blocks => Some(&self.detail),
+        };
+        let edges = texture(&self.device, if around.is_some() { fine } else { (1, 1) }, LIGHT);
+        if let Some(pipeline) = around {
+            self.pass(pipeline, settings, &[&view(&samples)], &edges);
         }
         // A new texture: the cells before are read while these are written.
         let before = std::mem::replace(&mut self.cells, texture(&self.device, cells, COLOUR));
@@ -333,20 +359,23 @@ impl Renderer {
     }
 
     fn settings(&self, look: &Look, grid: Grid) -> Settings {
-        let (one, has_one) = match look.ink {
-            Ink::One(colour) => (colour.map(linear), 1.0),
-            Ink::Picture => ([0.0; 3], 0.0),
+        let (kind, colours) = match &look.ink {
+            Ink::One(colour) => (1.0, std::slice::from_ref(colour)),
+            Ink::Scale(colours) if !colours.is_empty() => (2.0, &colours[..]),
+            Ink::Nearest(colours) if !colours.is_empty() => (3.0, &colours[..]),
+            _ => (0.0, &[][..]),
         };
         let place = |c| self.characters.iter().position(|&other| other == c).map_or(-1.0, |i| i as f32);
-        Settings([
+        let mut settings = Settings::default();
+        settings.0[..28].copy_from_slice(&[
             grid.columns as f32,
             grid.rows as f32,
             grid.cell_width as f32,
             grid.cell_height as f32,
-            one[0],
-            one[1],
-            one[2],
-            has_one,
+            kind,
+            colours.len().min(MOST_COLOURS) as f32,
+            look.dithering.clamp(0.0, 1.0),
+            0.0,
             0.0,
             0.0,
             0.0,
@@ -361,6 +390,8 @@ impl Renderer {
                 Style::Shading => 0.0,
                 Style::Shape => 1.0,
                 Style::Edges => 2.0,
+                Style::Dots => 3.0,
+                Style::Blocks => 4.0,
             },
             self.characters.len() as f32,
             place('|'),
@@ -371,8 +402,11 @@ impl Renderer {
             grid.aspect,
             0.0,
             0.0,
-        ])
-        .ground(look.ground)
+        ]);
+        for (to, colour) in settings.0[28..].as_chunks_mut::<4>().0.iter_mut().zip(colours) {
+            to[..3].copy_from_slice(&colour.map(linear));
+        }
+        settings.ground(look.ground)
     }
 
     /// The smallest copy of the picture that still has two pixels for each of `size`, and the settings to shrink it.
@@ -403,6 +437,7 @@ impl Renderer {
             wgpu::BindingResource::TextureView(inputs.get(1).unwrap_or(&inputs[0])),
             wgpu::BindingResource::TextureView(&self.atlas),
             wgpu::BindingResource::TextureView(inputs.get(2).unwrap_or(&inputs[0])),
+            wgpu::BindingResource::TextureView(&self.noise),
         ];
         let entries: Vec<_> =
             (0..).zip(resources).map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect();
@@ -537,8 +572,9 @@ mod tests {
         Frame { width, height, rgba: pixels.collect() }
     }
 
+    /// Without dithering, so that each cell has what fits it best.
     fn look(style: Style) -> Look {
-        Look { style, ground: [0; 3], ..Look::default() }
+        Look { style, ground: [0; 3], dithering: 0.0, ..Look::default() }
     }
 
     fn grid(columns: u32, rows: u32) -> Grid {
@@ -630,9 +666,9 @@ mod tests {
         let fonts = Fonts::load();
         for name in ["JetBrains Mono", "VT323"] {
             for line_height in [1.0, 1.15] {
-                for style in [Style::Shading, Style::Shape, Style::Edges] {
-                    let look = Look { font: Font::Named(name.into()), line_height, ..look(style) };
-                    let aspect = fonts.aspect(&look.font, line_height).unwrap();
+                for style in [Style::Shading, Style::Shape, Style::Edges, Style::Dots, Style::Blocks] {
+                    let look = Look { font: Font::Named(name.into()), line_height, dithering: 0.8, ..look(style) };
+                    let aspect = fonts.aspect(&look).unwrap();
                     let texts = [5, 7, 12, 24].map(|cell| {
                         let grid = Grid::new((400, 300), 80, aspect, 80 * cell);
                         let cell = (grid.cell_width, grid.cell_height);
@@ -693,6 +729,70 @@ mod tests {
     }
 
     #[test]
+    fn dithering_dots_blocks_and_palettes_are_steady_with_draw_next() {
+        let mut renderer = renderer(" ");
+        let fonts = Fonts::load();
+        let frames: Vec<_> = (0..8).map(|n| noisy(n, (100, 130, 12, 0.5))).collect();
+        for style in [Style::Shading, Style::Shape, Style::Dots, Style::Blocks] {
+            let look = Look { ink: crate::palettes::PALETTES[5].ink(), dithering: 0.8, ..look(style) };
+            renderer.set_atlas(&fonts.atlas(&look, (4, 8)).unwrap());
+            let [plain, steady] = [false, true].map(|steady| {
+                let cells = frames.iter().map(|frame| {
+                    renderer.set_picture(frame);
+                    if steady {
+                        renderer.draw_next(&look, grid(40, 20))
+                    } else {
+                        renderer.draw(&look, grid(40, 20))
+                    };
+                    renderer.download(&renderer.cells)
+                });
+                let cells: Vec<_> = cells.collect();
+                let changed = |w: &[Vec<u8>]| w[0].chunks(4).zip(w[1].chunks(4)).filter(|(a, b)| a != b).count();
+                cells.windows(2).map(changed).sum::<usize>()
+            });
+            assert!(plain > 50 && steady < plain / 10, "{style:?}: {plain} -> {steady}");
+        }
+    }
+
+    #[test]
+    fn a_dot_of_the_picture_is_that_dot_of_braille() {
+        let mut renderer = renderer(" ");
+        let look = look(Style::Dots);
+        renderer.set_atlas(&Fonts::load().atlas(&look, (6, 12)).unwrap());
+        // As Unicode has them.
+        for (x, y, bit) in [(0, 0, 0), (0, 1, 1), (0, 2, 2), (1, 0, 3), (1, 1, 4), (1, 2, 5), (0, 3, 6), (1, 3, 7)] {
+            renderer.set_picture(&picture(2, 4, |px, py| if (px, py) == (x, y) { 255 } else { 0 }));
+            renderer.draw(&look, Grid { cell_width: 6, cell_height: 12, ..grid(1, 1) });
+            assert_eq!(renderer.text(), char::from_u32(0x2800 + (1 << bit)).unwrap().to_string());
+            let drawn = renderer.read();
+            for (px, py) in (0..2).flat_map(|px| (0..4).map(move |py| (px, py))) {
+                let middle = drawn.rgba[(((py * 3 + 1) * 6 + px * 3 + 1) * 4) as usize];
+                assert_eq!(middle, if (px, py) == (x, y) { 255 } else { 0 }, "{px} {py} of {bit}");
+            }
+        }
+        renderer.set_picture(&picture(2, 4, |_, _| 0));
+        renderer.draw(&look, grid(1, 1));
+        assert_eq!(renderer.text(), "\u{2800}");
+    }
+
+    #[test]
+    fn any_list_of_colours_draws() {
+        let mut renderer = renderer(" .:@");
+        renderer.set_picture(&picture(40, 20, |x, _| (x * 6) as u8));
+        let mut drawn = |ink| {
+            renderer.draw(&Look { ink, ..look(Style::Shading) }, grid(20, 5));
+            renderer.read()
+        };
+        let picture = drawn(Ink::Picture);
+        for ink in [Ink::Scale, Ink::Nearest] {
+            assert!(drawn(ink(Vec::new())) == picture);
+            assert!(drawn(ink(vec![[200, 0, 0]])).rgba.as_chunks::<4>().0.iter().all(|p| p[1] == 0));
+            let many: Vec<_> = (0..40).map(|i| [i * 6, 0, 0]).collect();
+            assert!(drawn(ink(many.clone())) == drawn(ink(many[..MOST_COLOURS].to_vec())));
+        }
+    }
+
+    #[test]
     fn a_cut_is_followed_at_once() {
         for style in [Style::Shading, Style::Shape, Style::Edges] {
             let (mut renderer, mut fresh) = (renderer(" .:-=+*#%@|/\\_"), renderer(" .:-=+*#%@|/\\_"));
@@ -739,11 +839,16 @@ mod tests {
         let rgba = (0..40 * 30).flat_map(|i| colours(i % 40, i / 40)).collect();
         renderer.set_picture(&Frame { width: 40, height: 30, rgba });
         let fonts = Fonts::load();
-        let grid = Grid::new((40, 30), 20, fonts.aspect(&Look::default().font, 1.0).unwrap(), 240);
-        for (ink, ground) in
-            [(Ink::Picture, [12, 11, 10]), (Ink::Picture, [240, 235, 220]), (Ink::One([250, 180, 20]), [20, 40, 90])]
-        {
-            let look = Look { ink, ground, ..Look::default() };
+        let grid = Grid::new((40, 30), 20, 2.0, 240);
+        let looks = [Style::Shape, Style::Dots, Style::Blocks].into_iter().flat_map(|style| {
+            [
+                (style, Ink::Picture, [12, 11, 10]),
+                (style, Ink::Picture, [240, 235, 220]),
+                (style, Ink::One([250, 180, 20]), [20, 40, 90]),
+            ]
+        });
+        for (style, ink, ground) in looks {
+            let look = Look { style, ink: ink.clone(), ground, ..Look::default() };
             renderer.set_atlas(&fonts.atlas(&look, (grid.cell_width, grid.cell_height)).unwrap());
             renderer.draw(&look, grid);
             let (drawn, clear) = (renderer.read(), renderer.read_transparent());
@@ -760,11 +865,13 @@ mod tests {
                     255 => full += 1,
                     _ => soft += 1,
                 }
-                if let (Ink::One(colour), 255) = (ink, over[3]) {
+                if let (Ink::One(colour), 255) = (&ink, over[3]) {
                     assert!((0..3).all(|i| over[i].abs_diff(colour[i]) <= 1), "{over:?}");
                 }
             }
-            assert!(empty > 0 && soft > 0 && full > 0, "{empty} {soft} {full}");
+            // Blocks may fill every cell.
+            let gaps = empty > 0 || style == Style::Blocks;
+            assert!(gaps && soft > 0 && full > 0, "{style:?}: {empty} {soft} {full}");
         }
     }
 
