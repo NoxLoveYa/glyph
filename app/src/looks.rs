@@ -91,7 +91,7 @@ pub fn built_in() -> Vec<Named> {
                 font: font("VT323"),
                 line_height: 0.8,
                 contrast: 0.25,
-                ink: Ink::One([255, 176, 32]),
+                ink: Ink::Scale(vec![[160, 74, 4], [255, 190, 66]]),
                 ground: [18, 9, 1],
                 glow: 0.6,
                 scanlines: 0.7,
@@ -158,7 +158,7 @@ pub fn built_in() -> Vec<Named> {
                 line_height: 0.8,
                 exposure: 0.3,
                 contrast: 0.25,
-                ink: Ink::One([255, 130, 195]),
+                ink: Ink::Scale(vec![[150, 24, 120], [255, 138, 205]]),
                 ground: [20, 5, 30],
                 glow: 0.7,
                 ..plain()
