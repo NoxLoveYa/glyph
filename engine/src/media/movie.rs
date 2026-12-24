@@ -321,10 +321,14 @@ fn has_pictures(mut ffmpeg: Command, made: &Temporary) -> Option<bool> {
     ffmpeg.args(["-protocol_whitelist", "file", "-i"]).arg(made.url()).stdin(Stdio::null());
     ffmpeg.args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"]);
     let output = Cancellers::default().output(&mut ffmpeg).ok()?;
-    if String::from_utf8_lossy(&output.stdout).lines().any(|line| line.starts_with("0,")) {
+    let said = String::from_utf8_lossy(&output.stdout);
+    let says = |start| said.lines().any(|line| line.starts_with(start));
+    if says("0,") {
         return Some(true);
     }
-    (output.status.success() && output.stderr.is_empty()).then_some(false)
+    // FFmpeg describes the video it opened, packets or none. Another program may end well and say nothing.
+    let looked = says("#tb 0:") && says("#codec_id 0:");
+    (looked && output.status.success() && output.stderr.is_empty()).then_some(false)
 }
 
 /// RGB to what every player takes, said to be BT.709 so that colours stay. An odd side gets one more line, a copy of
@@ -565,6 +569,9 @@ mod tests {
         assert_eq!(look(&whole[..first + 1000], ffmpeg()), None, "one it complains about");
         assert_eq!(look(&whole, ffmpeg()), Some(true));
         assert_eq!(look(&whole[..first], ffmpeg()), Some(false), "a header and nothing after it");
+        let mut mute = Command::new("cmd");
+        mute.args(["/c", "rem"]);
+        assert_eq!(look(&whole[..first], mute), None, "a program that ends well and says nothing");
         assert_eq!(look(b"", gone()), Some(false), "nothing at all");
     }
 
