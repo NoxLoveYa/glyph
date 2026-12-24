@@ -1,1 +1,632 @@
 //! The picture as characters, drawn by the GPU.
+
+use wgpu::util::DeviceExt as _;
+
+use crate::{
+    Frame,
+    font::Atlas,
+    grid::Grid,
+    look::{Ink, Look, Style},
+};
+
+/// Samples of a cell, across and down: as `PER_CELL` in the shader.
+const PER_CELL: (u32, u32) = (4, 6);
+const LIGHT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layout: wgpu::BindGroupLayout,
+    average: wgpu::RenderPipeline,
+    gradient: wgpu::RenderPipeline,
+    choose: wgpu::RenderPipeline,
+    paint: wgpu::RenderPipeline,
+    original: wgpu::RenderPipeline,
+    /// The picture, then each half as large as the one before.
+    picture: Vec<wgpu::TextureView>,
+    characters: Vec<char>,
+    glyphs: wgpu::Buffer,
+    atlas: wgpu::TextureView,
+    /// A character and its colour for each cell of the last drawing.
+    cells: wgpu::Texture,
+    drawing: wgpu::Texture,
+}
+
+/// `Settings` of the shader. All of it is `f32`, so nothing has to be aligned but by the order.
+#[derive(Clone, Copy, Default)]
+struct Settings([f32; 28]);
+
+impl Settings {
+    /// For a pass that shrinks the picture to `size`.
+    fn size(mut self, (width, height): (u32, u32)) -> Self {
+        self.0[16] = width as f32;
+        self.0[17] = height as f32;
+        self
+    }
+
+    /// The source has straight alpha: only the picture itself.
+    fn straight(mut self, straight: bool) -> Self {
+        self.0[11] = f32::from(u8::from(straight));
+        self
+    }
+
+    fn ground(mut self, ground: [u8; 3]) -> Self {
+        self.0[8..11].copy_from_slice(&ground.map(linear));
+        self
+    }
+}
+
+fn linear(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
+    values.into_iter().flat_map(f32::to_le_bytes).collect()
+}
+
+fn texture(
+    device: &wgpu::Device,
+    (width, height): (u32, u32),
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&Default::default())
+}
+
+impl Renderer {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let module = device.create_shader_module(wgpu::include_wgsl!("shaders/glyph.wgsl"));
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let uniform = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let image = |view_dimension| wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension,
+            multisampled: false,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                entry(0, uniform),
+                entry(1, uniform),
+                entry(2, image(wgpu::TextureViewDimension::D2)),
+                entry(3, image(wgpu::TextureViewDimension::D2)),
+                entry(4, image(wgpu::TextureViewDimension::D2Array)),
+            ],
+        });
+        let pipelines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |name, format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipelines),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("cover"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(name),
+                    targets: &[Some(format.into())],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let empty = texture(device, (1, 1), COLOUR);
+        let mut renderer = Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            average: pipeline("average", LIGHT),
+            gradient: pipeline("gradient", LIGHT),
+            choose: pipeline("choose", COLOUR),
+            paint: pipeline("paint", COLOUR),
+            original: pipeline("original", COLOUR),
+            layout,
+            picture: vec![view(&empty)],
+            characters: Vec::new(),
+            glyphs: device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 256 * 32,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            atlas: view(&empty),
+            cells: empty.clone(),
+            drawing: empty,
+        };
+        renderer.set_atlas(&Atlas {
+            cell: (1, 1),
+            characters: vec![' '],
+            ink: vec![0.0],
+            shape: vec![[0.0; 6]],
+            pixels: vec![0],
+        });
+        renderer
+    }
+
+    /// At most as large as the device takes: 8192 a side everywhere.
+    pub fn set_picture(&mut self, frame: &Frame) {
+        let mut size = (frame.width, frame.height);
+        let whole = texture(&self.device, size, wgpu::TextureFormat::Rgba8UnormSrgb);
+        self.upload(&whole, &frame.rgba, 4);
+        self.picture = vec![view(&whole)];
+        while size.0.min(size.1) > 1 {
+            size = (size.0 / 2, size.1 / 2);
+            let half = texture(&self.device, size, LIGHT);
+            let settings = Settings::default()
+                .size(size)
+                .straight(self.picture.len() == 1);
+            self.pass(
+                &self.average,
+                settings,
+                &self.picture[self.picture.len() - 1],
+                None,
+                &half,
+            );
+            self.picture.push(view(&half));
+        }
+    }
+
+    pub fn set_atlas(&mut self, atlas: &Atlas) {
+        let mut most = [f32::MIN_POSITIVE; 6];
+        for shape in &atlas.shape {
+            for (most, ink) in most.iter_mut().zip(shape) {
+                *most = most.max(*ink);
+            }
+        }
+        // Each region by its fullest: letters have little ink at the bottom, which would never be called full.
+        let glyphs = atlas.shape.iter().zip(&atlas.ink).flat_map(|(shape, ink)| {
+            let s: [f32; 6] = std::array::from_fn(|i| shape[i] / most[i]);
+            [s[0], s[1], s[2], s[3], s[4], s[5], *ink, 0.0]
+        });
+        self.queue.write_buffer(&self.glyphs, 0, &bytes(glyphs));
+        self.characters.clone_from(&atlas.characters);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: atlas.cell.0,
+                height: atlas.cell.1,
+                depth_or_array_layers: atlas.characters.len() as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.upload(&texture, &atlas.pixels, 1);
+        self.atlas = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+    }
+
+    /// The atlas must be of the same cells as `grid`. What is larger than a texture may be is cut off.
+    pub fn draw(&mut self, look: &Look, grid: Grid) -> wgpu::Texture {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let cells = (
+            grid.columns
+                .min(limit / grid.cell_width)
+                .min(limit / PER_CELL.0),
+            grid.rows
+                .min(limit / grid.cell_height)
+                .min(limit / PER_CELL.1),
+        );
+        let fine = (cells.0 * PER_CELL.0, cells.1 * PER_CELL.1);
+        let settings = self.settings(look, grid);
+
+        let samples = texture(&self.device, fine, LIGHT);
+        let (level, shrink) = self.level(fine, settings);
+        self.pass(&self.average, shrink, level, None, &samples);
+        let edges = texture(
+            &self.device,
+            if look.style == Style::Edges {
+                fine
+            } else {
+                (1, 1)
+            },
+            LIGHT,
+        );
+        if look.style == Style::Edges {
+            self.pass(&self.gradient, settings, &view(&samples), None, &edges);
+        }
+        self.cells = texture(&self.device, cells, COLOUR);
+        self.pass(
+            &self.choose,
+            settings,
+            &view(&samples),
+            Some(&view(&edges)),
+            &self.cells,
+        );
+        let size = (cells.0 * grid.cell_width, cells.1 * grid.cell_height);
+        self.drawing = texture(&self.device, size, COLOUR);
+        self.pass(
+            &self.paint,
+            settings,
+            &view(&self.cells),
+            None,
+            &self.drawing,
+        );
+        self.drawing.clone()
+    }
+
+    /// The picture as it is, at the size of a drawing.
+    pub fn original(&self, look: &Look, size: (u32, u32)) -> wgpu::Texture {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        let size = (size.0.clamp(1, limit), size.1.clamp(1, limit));
+        let target = texture(&self.device, size, COLOUR);
+        let (level, settings) = self.level(size, Settings::default().ground(look.ground));
+        self.pass(&self.original, settings, level, None, &target);
+        target
+    }
+
+    /// The last drawing. Waits for the GPU.
+    pub fn read(&self) -> Frame {
+        Frame {
+            width: self.drawing.width(),
+            height: self.drawing.height(),
+            rgba: self.download(&self.drawing),
+        }
+    }
+
+    /// The last drawing as lines of characters. Waits for the GPU.
+    pub fn text(&self) -> String {
+        let cells = self.download(&self.cells);
+        let lines = cells.chunks_exact(self.cells.width() as usize * 4);
+        let lines = lines.map(|line| -> String {
+            line.chunks_exact(4)
+                .map(|cell| self.characters[usize::from(cell[3])])
+                .collect()
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    }
+
+    fn settings(&self, look: &Look, grid: Grid) -> Settings {
+        let (one, has_one) = match look.ink {
+            Ink::One(colour) => (colour.map(linear), 1.0),
+            Ink::Picture => ([0.0; 3], 0.0),
+        };
+        let place = |c| {
+            self.characters
+                .iter()
+                .position(|&other| other == c)
+                .map_or(-1.0, |i| i as f32)
+        };
+        Settings([
+            grid.columns as f32,
+            grid.rows as f32,
+            grid.cell_width as f32,
+            grid.cell_height as f32,
+            one[0],
+            one[1],
+            one[2],
+            has_one,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            look.exposure,
+            look.contrast,
+            look.gamma,
+            f32::from(u8::from(look.invert)),
+            0.0,
+            0.0,
+            match look.style {
+                Style::Shading => 0.0,
+                Style::Shape => 1.0,
+                Style::Edges => 2.0,
+            },
+            self.characters.len() as f32,
+            place('|'),
+            place('/'),
+            place('-'),
+            place('\\'),
+            place('_'),
+            0.0,
+            0.0,
+            0.0,
+        ])
+        .ground(look.ground)
+    }
+
+    /// The smallest copy of the picture that still has two pixels for each of `size`, and the settings to shrink it.
+    fn level(&self, size: (u32, u32), settings: Settings) -> (&wgpu::TextureView, Settings) {
+        let whole = self.picture[0].texture();
+        let part = (whole.width() / size.0).min(whole.height() / size.1);
+        let level = (part.max(2).ilog2() as usize - 1).min(self.picture.len() - 1);
+        (
+            &self.picture[level],
+            settings.size(size).straight(level == 0),
+        )
+    }
+
+    fn pass(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        settings: Settings,
+        first: &wgpu::TextureView,
+        second: Option<&wgpu::TextureView>,
+        target: &wgpu::Texture,
+    ) {
+        let settings = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: &bytes(settings.0),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let resources = [
+            settings.as_entire_binding(),
+            self.glyphs.as_entire_binding(),
+            wgpu::BindingResource::TextureView(first),
+            wgpu::BindingResource::TextureView(second.unwrap_or(first)),
+            wgpu::BindingResource::TextureView(&self.atlas),
+        ];
+        let entries: Vec<_> = (0..)
+            .zip(resources)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.layout,
+            entries: &entries,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view(target),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    fn upload(&self, texture: &wgpu::Texture, pixels: &[u8], bytes_each: u32) {
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width() * bytes_each),
+                rows_per_image: Some(texture.height()),
+            },
+            texture.size(),
+        );
+    }
+
+    fn download(&self, texture: &wgpu::Texture) -> Vec<u8> {
+        let row = texture.width() * 4;
+        let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(padded) * u64::from(texture.height()),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU is gone");
+        let mapped = buffer.get_mapped_range(..).expect("mapped just now");
+        let rows = mapped.chunks_exact(padded as usize);
+        rows.flat_map(|line| &line[..row as usize])
+            .copied()
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    use super::*;
+
+    fn now<T>(future: impl Future<Output = T>) -> T {
+        let mut future = pin!(future);
+        loop {
+            if let Poll::Ready(value) = future
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            {
+                return value;
+            }
+        }
+    }
+
+    /// On a device as weak as the one the window gives, with an atlas whose characters are blocks of ink.
+    fn renderer(characters: &str) -> Renderer {
+        let adapter = now(wgpu::Instance::default().request_adapter(&Default::default()))
+            .expect("a graphics card");
+        let (device, queue) = now(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                .using_resolution(adapter.limits()),
+            ..Default::default()
+        }))
+        .expect("a device");
+        let characters: Vec<char> = characters.chars().collect();
+        let most = (characters.len() - 1).max(1) as f32;
+        let ink: Vec<f32> = (0..characters.len()).map(|i| i as f32 / most).collect();
+        let mut renderer = Renderer::new(&device, &queue);
+        renderer.set_atlas(&Atlas {
+            cell: (4, 8),
+            shape: ink.iter().map(|&ink| [ink; 6]).collect(),
+            pixels: ink
+                .iter()
+                .flat_map(|ink| [(ink * 255.0) as u8; 32])
+                .collect(),
+            characters,
+            ink,
+        });
+        renderer
+    }
+
+    fn picture(width: u32, height: u32, grey: impl Fn(u32, u32) -> u8) -> Frame {
+        let pixels = (0..width * height).flat_map(|i| {
+            let v = grey(i % width, i / width);
+            [v, v, v, 255]
+        });
+        Frame {
+            width,
+            height,
+            rgba: pixels.collect(),
+        }
+    }
+
+    fn look(style: Style) -> Look {
+        Look {
+            style,
+            ground: [0; 3],
+            ..Look::default()
+        }
+    }
+
+    fn grid(columns: u32, rows: u32) -> Grid {
+        Grid {
+            columns,
+            rows,
+            cell_width: 4,
+            cell_height: 8,
+        }
+    }
+
+    #[test]
+    fn a_ramp_goes_from_the_emptiest_to_the_fullest_and_invert_turns_it_round() {
+        let mut renderer = renderer(" .:-=+*#%@");
+        renderer.set_picture(&picture(1000, 200, |x, _| (x * 255 / 999) as u8));
+        for style in [Style::Shading, Style::Shape] {
+            let mut look = look(style);
+            renderer.draw(&look, grid(40, 4));
+            let text = renderer.text();
+            let lines: Vec<_> = text.lines().collect();
+            assert_eq!(lines.len(), 4);
+            for line in lines {
+                let places: Vec<_> = line.chars().map(|c| " .:-=+*#%@".find(c)).collect();
+                assert_eq!(places.len(), 40);
+                assert!(places.is_sorted(), "{line}");
+                assert!(line.starts_with(' ') && line.ends_with('@'), "{line}");
+            }
+            look.invert = true;
+            renderer.draw(&look, grid(40, 4));
+            let text = renderer.text();
+            assert!(text.starts_with('@') && text.ends_with(' '), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_diagonal_edge_gives_slashes_only_if_the_atlas_has_them() {
+        // From corner to corner of cells twice as high as wide.
+        let diagonal = picture(400, 400, |x, y| if x + y < 400 { 0 } else { 255 });
+        for (characters, slash) in [(" |/-\\_@", true), (" .@", false)] {
+            let mut renderer = renderer(characters);
+            renderer.set_picture(&diagonal);
+            renderer.draw(&look(Style::Edges), grid(40, 20));
+            let text = renderer.text();
+            assert!(!text.contains(['|', '\\', '_']), "{text}");
+            assert_eq!(text.lines().all(|line| line.contains('/')), slash, "{text}");
+        }
+    }
+
+    #[test]
+    fn one_colour_is_drawn_as_it_is_and_the_picture_keeps_its_hue() {
+        let mut renderer = renderer(" @");
+        renderer.set_picture(&Frame {
+            width: 40,
+            height: 1,
+            rgba: [[255, 0, 0, 255].repeat(20), [255, 255, 255, 0].repeat(20)].concat(),
+        });
+        let mut look = look(Style::Shading);
+        look.exposure = 3.0;
+        renderer.draw(&look, grid(2, 1));
+        let frame = renderer.read();
+        assert_eq!((frame.width, frame.height), (8, 8));
+        assert_eq!(frame.rgba[..4], [255, 0, 0, 255]);
+        assert_eq!(frame.rgba[28..32], [0, 0, 0, 255], "clear is the ground");
+        look.ink = Ink::One([10, 200, 90]);
+        renderer.draw(&look, grid(2, 1));
+        assert_eq!(renderer.read().rgba[..4], [10, 200, 90, 255]);
+    }
+
+    #[test]
+    fn any_size_of_picture_draws() {
+        let mut renderer = renderer(" /@");
+        for (width, height) in [(1, 1), (1, 8192), (8192, 1), (3, 5)] {
+            renderer.set_picture(&picture(width, height, |_, _| 255));
+            for style in [Style::Shading, Style::Shape, Style::Edges] {
+                let grid = Grid::new((width, height), 40, 2.0, 160);
+                let drawing = renderer.draw(&look(style), grid);
+                assert_eq!(drawing.width(), 160);
+                assert!(renderer.text().starts_with("@@@@"));
+            }
+            assert_eq!(renderer.original(&look(Style::Shape), (7, 9)).height(), 9);
+        }
+    }
+}
