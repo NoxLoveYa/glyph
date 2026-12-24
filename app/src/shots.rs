@@ -1,7 +1,8 @@
 //! Debug builds only: photographs the window from inside, with no input and no desktop in the picture.
 //!
 //! `GLYPH_SHOTS` is a file with a step on each line: `open <file>`, `set <setting> <value>`, `font <name>`,
-//! `size <width> <height>`, `max`, `dark` or `light`, `zoom <steps> <x> <y>`, `key <letter>`, `export <file>`,
+//! `size <width> <height>`, `max`, `dark` or `light`, `zoom <steps> <x> <y>`, `key <letter>`, `export <file>` with
+//! what is chosen in the dialog,
 //! `click <x> <y>`, `double <x> <y>`, `hover <x> <y>`, `press <key>` such as `F1` or `Down`, `hold <key>`, `let-go <key>`,
 //! `full`, which only the window knows, not the screen `say` to print what is set, `save`, `drag <x> <y> <x> <y>`, `wheel <x> <y> <pixels>`, `type <text>`, `wait <milliseconds>`, `shot <file>`.
 //! For what moves: `camera`, `seek <second>`, `mark <from> <until>`, `movie <file>`, `record <file>`, `stop`, `saved` to
@@ -22,7 +23,7 @@ use slint::{
     platform::{PointerEventButton, WindowEvent},
 };
 
-use crate::{App, MainWindow, Studio};
+use crate::{App, MainWindow, Studio, export::Size};
 
 pub fn start(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>) -> bool {
     let Some(script) = std::env::var_os("GLYPH_SHOTS") else { return false };
@@ -190,7 +191,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
             app.mark(false, number(0), false);
             app.mark(true, number(1), false);
         }
-        "movie" => app.save_video(rest.into()),
+        "movie" => app.save_video(rest.into(), Size::Medium),
         "record" => app.record(rest.into()),
         "stop" => app.stop_recording(),
         "saved" => {}
@@ -226,6 +227,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 "one-colour" => studio.set_one_colour(number(1) > 0.0),
                 "dragging" => studio.set_dragging(number(1) > 0.0),
                 "original" => studio.set_original(number(1) > 0.0),
+                "compare" => studio.set_compare(number(1) > 0.0),
                 "tab" => studio.set_tab(number(1) as i32),
                 "choosing" => studio.set_choosing(number(1) > 0.0),
                 "keys-open" => studio.set_keys_open(number(1) > 0.0),

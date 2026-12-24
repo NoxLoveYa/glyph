@@ -10,7 +10,7 @@ use std::{
 use engine::look::Look;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::settings::Settings;
+use crate::{export::Choices, settings::Settings};
 
 /// `settings.json`: how the window was left.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,7 @@ pub struct Left {
     pub play_once: bool,
     /// The name of the camera used last.
     pub camera: Option<String>,
+    pub export: Choices,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -133,9 +134,16 @@ mod tests {
         save(&path, &left).unwrap();
         assert_eq!(load(&path).unwrap(), Some(left));
 
-        std::fs::write(&path, r#"{ "settings": { "look": { "contrast": 0.5 } } }"#).unwrap();
+        std::fs::write(&path, r#"{ "settings": { "look": { "contrast": 0.5 } }, "export": { "transparent": true } }"#)
+            .unwrap();
         let older: Left = load(&path).unwrap().unwrap();
         assert_eq!(older.settings.look, Look { contrast: 0.5, ..Look::default() }, "missing fields have defaults");
+        assert_eq!(older.export, Choices { transparent: true, ..Choices::default() });
+        assert_eq!(
+            serde_json::from_str::<Left>("{}").unwrap().export,
+            Choices::default(),
+            "from before there were any"
+        );
 
         for (broken, kept) in [("{ \"settings\": ", "settings.json.bak"), ("[1]", "settings.json.1.bak")] {
             std::fs::write(&path, broken).unwrap();

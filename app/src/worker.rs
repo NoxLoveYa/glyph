@@ -20,6 +20,7 @@ use engine::{
 use slint::wgpu_30::wgpu;
 
 use crate::{
+    export::{self, Format, Size},
     play::Slot,
     save::{self, Job, Order, Progress, Tools},
     settings::Turn,
@@ -33,9 +34,9 @@ const READABLE_COLUMNS: u32 = 200;
 /// Whole pixels leave this much of the stage empty before a drawing is made too large and shown smaller.
 const MOST_EMPTY: f32 = 0.1;
 const FEWEST_COLUMNS: u32 = 40;
-/// Pixels across for a character in an exported drawing, at least.
-pub const EXPORTED_CELL: u32 = 12;
-/// The longest side of a drawing on the clipboard, where it lies without compression.
+/// A drawing on the clipboard: pixels across for a character at least, and the longest side, as it lies there without
+/// compression.
+const COPIED_CELL: u32 = 12;
 const MOST_COPIED: u32 = 4096;
 /// A look is drawn larger than its card, where characters are too small to have a form of their own.
 const CARD_TIMES: u32 = 2;
@@ -53,7 +54,7 @@ pub enum Command {
     View(View),
     CopyText,
     CopyPicture,
-    Export(PathBuf),
+    Export(Export),
     /// Draws the picture in these looks on cards of this size, when there is nothing else to do.
     Cards(Vec<Look>, (u32, u32)),
     /// Draws the cards of the frame that is there now.
@@ -61,6 +62,19 @@ pub enum Command {
     Save(Order, Arc<Job>),
     /// The frames come with their seconds.
     Record(Receiver<(f64, Frame)>, Arc<Job>),
+}
+
+/// A file to make of the drawing.
+pub struct Export {
+    pub path: PathBuf,
+    pub format: Format,
+    pub size: Size,
+    pub transparent: bool,
+}
+
+enum Made {
+    Picture(Frame),
+    Text(String),
 }
 
 pub struct Opened {
@@ -84,11 +98,15 @@ pub struct View {
     /// As many columns as can be read and fill the stage, at most `READABLE_COLUMNS`.
     pub choose_columns: bool,
     pub original: bool,
+    /// Both, to be compared.
+    pub compare: bool,
     pub turn: Turn,
 }
 
 pub struct Shown {
     pub texture: wgpu::Texture,
+    /// To compare with, if that is wanted: of the same frame and as large.
+    pub original: Option<wgpu::Texture>,
     pub grid: Grid,
     /// Below 1 where the drawing is larger than the stage.
     pub scale: f32,
@@ -96,6 +114,7 @@ pub struct Shown {
     pub fitting_cell: u32,
     pub font: Font,
     pub stage: (u32, u32),
+    pub turn: Turn,
     /// Which of the things opened so far it is, and the second in it.
     pub id: u64,
     pub seconds: f64,
@@ -238,15 +257,21 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                         tell(Event::Copied("picture", copied));
                     }
                 }
-                Command::Export(path) => match worker.export(MOST) {
-                    Some(Ok(frame)) => {
+                Command::Export(export) => match worker.export(&export) {
+                    Some(Ok(made)) => {
                         let tell = tell.clone();
                         std::thread::spawn(move || {
-                            let written = write_png(&path, &frame);
-                            tell(Event::Exported(path, written));
+                            let written = match made {
+                                Made::Picture(frame) => write_png(&export.path, &frame),
+                                Made::Text(text) => std::fs::write(&export.path, text).map_err(|e| Error {
+                                    message: "Glyph couldn't save the file. Check the free space on your disk.",
+                                    detail: e.to_string(),
+                                }),
+                            };
+                            tell(Event::Exported(export.path, written));
                         });
                     }
-                    Some(Err(e)) => tell(Event::Exported(path, Err(e))),
+                    Some(Err(e)) => tell(Event::Exported(export.path, Err(e))),
                     None => {}
                 },
             }
@@ -400,6 +425,7 @@ impl Worker {
         } else {
             self.gpu.as_mut()?.drawer.draw(&self.fonts, look, grid, self.next)
         };
+        let original = view.compare.then(|| self.gpu.as_ref()?.drawer.renderer.original(look, grid.size()).into());
         // Waiting for the GPU here is what keeps a fast drag from piling up drawings.
         let _ = self.gpu.as_ref()?.device.poll(wgpu::PollType::wait_indefinitely());
         let part = |room: u32, size: u32| room as f32 / size as f32;
@@ -407,6 +433,7 @@ impl Worker {
         let (id, seconds) = self.opened.as_ref().map(|opened| (opened.id, opened.seconds))?;
         Some(drawn.map(|texture| Shown {
             texture,
+            original: original.flatten(),
             grid,
             scale: match view.cell {
                 Some(_) => 1.0,
@@ -415,6 +442,7 @@ impl Worker {
             fitting_cell: fitting.cell_width,
             font: look.font.clone(),
             stage: view.stage,
+            turn: view.turn,
             id,
             seconds,
         }))
@@ -430,15 +458,33 @@ impl Worker {
     }
 
     fn copy_picture(&mut self) -> Option<Result<(), Error>> {
-        Some(self.export(MOST_COPIED)?.and_then(|Frame { width, height, rgba }| {
+        let grid = |picture: (u32, u32), columns, aspect| {
+            let width = picture.0.max(columns * COPIED_CELL).min(MOST_COPIED);
+            largest(picture, columns, aspect, (width, MOST_COPIED))
+        };
+        Some(self.draw(grid)?.and_then(|(drawn, ..)| {
+            let Frame { width, height, rgba } = drawn.read();
             let picture = arboard::ImageData { width: width as usize, height: height as usize, bytes: rgba.into() };
             let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_image(picture));
             copied.map_err(|e| Error { message: "Glyph couldn't copy the picture. Try again.", detail: e.to_string() })
         }))
     }
 
-    /// The drawing with its longest side at most `most`.
-    fn export(&mut self, most: u32) -> Option<Result<Frame, Error>> {
+    fn export(&mut self, Export { format, size, transparent, .. }: &Export) -> Option<Result<Made, Error>> {
+        let drawn = self.draw(|picture, columns, aspect| export::grid(*format, *size, picture, columns, aspect))?;
+        Some(drawn.map(|(drawn, look, grid)| match format {
+            Format::Html => Made::Text(drawn.html(&look, grid)),
+            Format::Text => Made::Text(drawn.text()),
+            _ if *transparent => Made::Picture(drawn.read_transparent()),
+            _ => Made::Picture(drawn.read()),
+        }))
+    }
+
+    /// Draws what is shown on a grid made for the size of the picture, the columns and the aspect of a cell.
+    fn draw(
+        &mut self,
+        grid: impl FnOnce((u32, u32), u32, f32) -> Grid,
+    ) -> Option<Result<(&Renderer, Look, Grid), Error>> {
         let look = self.view.clone()?.look;
         let picture = self.size()?;
         let aspect = match self.aspect(&look) {
@@ -446,9 +492,8 @@ impl Worker {
             Err(e) => return Some(Err(e)),
         };
         let drawer = &mut self.gpu.as_mut()?.drawer;
-        let drawn =
-            drawer.draw(&self.fonts, &look, exported(picture, look.columns, aspect, EXPORTED_CELL, most), false);
-        Some(drawn.map(|_| drawer.renderer.read()))
+        let grid = grid(picture, look.columns, aspect);
+        Some(drawer.draw(&self.fonts, &look, grid, false).map(|_| (&drawer.renderer, look, grid)))
     }
 
     fn size(&self) -> Option<(u32, u32)> {
@@ -471,7 +516,8 @@ pub fn turned(frame: &Frame, turn: Turn) -> Cow<'_, Frame> {
     if turn == Turn::default() {
         return Cow::Borrowed(frame);
     }
-    let from = (frame.width as usize, frame.height as usize);
+    let [left, top, wide, high] = <[u32; 4]>::from(turn.crop.pixels((frame.width, frame.height))).map(|v| v as usize);
+    let from = (wide, high);
     let (width, height) = if turn.quarters.is_multiple_of(2) { from } else { (from.1, from.0) };
     let pixels = frame.rgba.as_chunks::<4>().0;
     let mut rgba = Vec::with_capacity(frame.rgba.len());
@@ -484,7 +530,7 @@ pub fn turned(frame: &Frame, turn: Turn) -> Cow<'_, Frame> {
                 2 => (from.0 - 1 - x, from.1 - 1 - y),
                 _ => (from.0 - 1 - y, x),
             };
-            rgba.extend_from_slice(&pixels[y * from.0 + x]);
+            rgba.extend_from_slice(&pixels[(top + y) * frame.width as usize + left + x]);
         }
     }
     Cow::Owned(Frame { width: width as u32, height: height as u32, rgba })
@@ -525,12 +571,6 @@ pub fn largest(picture: (u32, u32), columns: u32, aspect: f32, room: (u32, u32))
     }
 }
 
-/// The grid of a drawing for a file: as wide as the picture, with characters at least `cell` pixels wide, and its longest
-/// side at most `most`.
-pub fn exported(picture: (u32, u32), columns: u32, aspect: f32, cell: u32, most: u32) -> Grid {
-    largest(picture, columns, aspect, (picture.0.max(columns * cell).min(most), most))
-}
-
 /// Cells a pixel wider than those that fit if these leave too much of the stage empty.
 fn filling(picture: (u32, u32), fitting: Grid, aspect: f32, stage: (u32, u32)) -> Grid {
     let filled = |size: (u32, u32)| (size.0 as f32 / stage.0 as f32).max(size.1 as f32 / stage.1 as f32);
@@ -549,17 +589,24 @@ fn readable_columns(picture: (u32, u32), aspect: f32, stage: (u32, u32)) -> u32 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crop::Crop;
 
     #[test]
     fn a_picture_turns_and_shrinks() {
         let frame =
             |width, height, values: &[u8]| Frame { width, height, rgba: values.iter().flat_map(|v| [*v; 4]).collect() };
         let picture = frame(3, 2, &[1, 2, 3, 4, 5, 6]);
-        let turn = |quarters, flipped| turned(&picture, Turn { quarters, flipped }).into_owned();
+        let turn = |quarters, flipped| turned(&picture, Turn { quarters, flipped, ..Turn::default() }).into_owned();
         assert_eq!(turn(1, false), frame(2, 3, &[4, 1, 5, 2, 6, 3]));
         assert_eq!(turn(2, false), frame(3, 2, &[6, 5, 4, 3, 2, 1]));
         assert_eq!(turn(3, false), frame(2, 3, &[3, 6, 2, 5, 1, 4]));
         assert_eq!(turn(1, true), frame(2, 3, &[1, 4, 2, 5, 3, 6]));
+        // 2 3 over 5 6.
+        let crop = Crop { left: 1.0 / 3.0, ..Crop::default() };
+        let cut = |quarters, flipped| Turn { crop, quarters, flipped };
+        assert_eq!(*turned(&picture, cut(0, false)), frame(2, 2, &[2, 3, 5, 6]));
+        assert_eq!(*turned(&picture, cut(1, true)), frame(2, 2, &[2, 5, 3, 6]));
+        assert_eq!(cut(1, true).size((300, 100)), (100, 200), "of a video that is read smaller");
         assert_eq!(*smaller(&frame(4, 2, &[0, 4, 8, 8, 0, 4, 8, 8]), 2), frame(2, 1, &[2, 8]));
         assert_eq!(*smaller(&frame(5, 1, &[1, 3, 5, 7, 9]), 2), frame(1, 1, &[3]));
     }

@@ -14,21 +14,19 @@ use std::{
 use engine::{
     Error, Frame,
     font::Fonts,
+    grid::Grid,
     look::Look,
     media::{Canceller, Clip, Movie, Saved, Video},
 };
 use slint::wgpu_30::wgpu;
 
 use crate::{
+    export::{self, Format, Size},
     settings::Turn,
-    worker::{Drawer, EXPORTED_CELL, exported, largest, turned},
+    worker::{Drawer, largest, turned},
 };
 
-/// Players show nothing larger than 4K, and not all of them that.
-const MOST: u32 = 3840;
-/// A GIF: its width, pixels across for a character at least, and the most frames in a second.
-const GIF: u32 = 960;
-const GIF_CELL: u32 = 6;
+/// The most frames in a second of a GIF.
 const GIF_RATE: (u32, u32) = (25, 1);
 const RECORDED_RATE: (u32, u32) = (30, 1);
 /// Frames that wait between two threads.
@@ -48,6 +46,7 @@ pub struct Tools {
 /// A video that is being made.
 pub struct Job {
     pub path: PathBuf,
+    size: Size,
     /// Of a camera, so there is no second chance.
     pub recording: bool,
     /// How it is drawn. A recording follows it.
@@ -57,9 +56,9 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn new(path: PathBuf, recording: bool) -> Arc<Self> {
+    pub fn new(path: PathBuf, size: Size, recording: bool) -> Arc<Self> {
         let cancelled = AtomicBool::new(false);
-        Arc::new(Self { path, recording, view: Mutex::default(), cancelled, cancellers: Mutex::default() })
+        Arc::new(Self { path, size, recording, view: Mutex::default(), cancelled, cancellers: Mutex::default() })
     }
 
     pub fn cancel(&self) {
@@ -81,6 +80,12 @@ impl Job {
 
     fn gif(&self) -> bool {
         self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif"))
+    }
+
+    fn grid(&self, tools: &Tools, look: &Look, picture: (u32, u32)) -> Result<Grid, Error> {
+        let aspect = tools.fonts.aspect(&look.font, look.line_height)?;
+        let format = if self.gif() { Format::Gif } else { Format::Mp4 };
+        Ok(export::grid(format, self.size, picture, look.columns, aspect))
     }
 }
 
@@ -112,14 +117,22 @@ pub fn save(tools: &Tools, order: &Order, job: &Job, tell: &(impl Fn(Progress) +
     let mut video = Video::open(&clip, order.part.0, order.most)?;
     job.cancels(video.canceller());
     let mut first = Frame::default();
-    let Some(from) = video.read(&mut first)? else { return Ok(Saved::Cancelled) };
+    let Some(from) = video.read(&mut first)? else {
+        if job.cancelled.load(Ordering::SeqCst) {
+            return Ok(Saved::Cancelled);
+        }
+        return Err(Error {
+            message: "The part you marked has no pictures, only sound. Mark another one.",
+            detail: format!("no frame after {} s", order.part.0),
+        });
+    };
     let seconds = order.part.1 - from;
     let rate = f64::from(clip.rate.0) / f64::from(clip.rate.1);
     let total = seconds.is_finite().then(|| (seconds * rate).round().max(1.0) as u64);
 
     let size = turn.size((clip.width, clip.height));
     let mut drawer = Drawer::new(&tools.device, &tools.queue);
-    let grid = grid(tools, &look, size, job.gif())?;
+    let grid = job.grid(tools, &look, size)?;
     let sound = (clip.sound && !job.gif()).then_some((order.source.as_path(), from));
     let mut movie = Movie::create(&job.path, grid.size(), clip.rate, sound)?;
     job.cancels(movie.canceller());
@@ -183,7 +196,7 @@ pub fn record(
 ) -> Result<Saved, Error> {
     let Ok((seconds, mut frame)) = frames.recv() else { return Ok(Saved::Cancelled) };
     let (look, turn) = job.view();
-    let size = grid(tools, &look, turn.size((frame.width, frame.height)), job.gif())?.size();
+    let size = job.grid(tools, &look, turn.size((frame.width, frame.height)))?.size();
     let rate = if job.gif() { GIF_RATE } else { RECORDED_RATE };
     let mut movie = Movie::create(&job.path, size, rate, None)?;
     job.cancels(movie.canceller());
@@ -231,16 +244,6 @@ impl Pace {
         self.written += times;
         times
     }
-}
-
-fn grid(tools: &Tools, look: &Look, picture: (u32, u32), gif: bool) -> Result<engine::grid::Grid, Error> {
-    let aspect = tools.fonts.aspect(&look.font, look.line_height)?;
-    Ok(if gif {
-        let most = GIF.max(look.columns * GIF_CELL);
-        largest(picture, look.columns, aspect, (most, most))
-    } else {
-        exported(picture, look.columns, aspect, EXPORTED_CELL, MOST)
-    })
 }
 
 /// In the middle of a frame of this size: another look has other cells, but a video keeps its size.
@@ -303,7 +306,7 @@ mod tests {
         let source = folder.join("source.mp4");
         let made = Command::new("ffmpeg")
             .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=3"])
-            .args(["-f", "lavfi", "-i", "sine=d=3", "-pix_fmt", "yuv420p"])
+            .args(["-f", "lavfi", "-i", "sine=d=4", "-pix_fmt", "yuv420p"])
             .arg(&source)
             .status();
         assert!(made.unwrap().success());
@@ -321,15 +324,18 @@ mod tests {
         let tools = Tools { device, queue, fonts: Arc::new(Fonts::load()) };
         let order = Order { source: source.clone(), clip: clip(&source), part: (1.0, 2.0), most: 1280 };
 
-        let job = Job::new(folder.join("saved.mp4"), false);
+        let job = Job::new(folder.join("saved.mp4"), Size::Large, false);
+        *job.view.lock().unwrap() = (Look { columns: 41, ..Look::default() }, Turn::default());
         assert_eq!(save(&tools, &order, &job, &|_| {}).unwrap(), Saved::Whole);
         let saved = clip(&job.path);
         assert!((saved.duration.unwrap() - 1.0).abs() < 0.1, "{:?}", saved.duration);
         assert!(saved.sound);
         assert_eq!(saved.rate, (30, 1));
+        let grid = job.grid(&tools, &job.view().0, (320, 180)).unwrap();
+        assert_eq!((saved.width, saved.height), export::pixels(Format::Mp4, grid), "as large as the dialog says");
 
         for end in ["mp4", "gif"] {
-            let job = Job::new(folder.join(format!("cancelled.{end}")), false);
+            let job = Job::new(folder.join(format!("cancelled.{end}")), Size::Medium, false);
             let cancel = |now| {
                 if let Progress::Finishing = now {
                     job.cancel();
@@ -337,6 +343,10 @@ mod tests {
             };
             assert_eq!(save(&tools, &order, &job, &cancel).unwrap(), Saved::Cancelled);
         }
+        // Sound that goes on after the pictures.
+        let order = Order { part: (3.5, 4.0), ..order };
+        let job = Job::new(folder.join("sound.mp4"), Size::Medium, false);
+        assert!(save(&tools, &order, &job, &|_| {}).unwrap_err().message.contains("only sound"));
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "the source and what was saved");
         std::fs::remove_dir_all(&folder).unwrap();
     }

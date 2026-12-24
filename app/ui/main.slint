@@ -1,7 +1,7 @@
 import {
     AppWindow, Bar, Button, ButtonKind, CardMenu, FocusMode, Frame, H2, Icon, Icons, Label, MenuButton, MenuRow, Shell, Soft, Tokens, Words
 } from "@nuk/nuk.slint";
-import { CameraDialog, CloseDialog, KeySheet, NameDialog } from "dialogs.slint";
+import { CameraDialog, CloseDialog, ExportDialog, KeySheet, NameDialog } from "dialogs.slint";
 import { Glyphs, Tool } from "parts.slint";
 import { Saving } from "player.slint";
 import { StartScreen } from "start.slint";
@@ -45,15 +45,33 @@ export component MainWindow inherits AppWindow {
             return reject;
         }
 
+        function crop-key(event: KeyEvent) -> EventResult {
+            if (!Studio.cropping || event.modifiers.control || event.modifiers.alt) { return reject; }
+            if (event.text == Key.Return) {
+                if (!event.repeat) { Studio.end-crop(true); }
+                return accept;
+            }
+            if (event.text != Key.LeftArrow && event.text != Key.RightArrow && event.text != Key.UpArrow && event.text != Key.DownArrow) {
+                return reject;
+            }
+            Studio.grab-crop();
+            Studio.drag-crop(event.modifiers.shift ? 1 : 0, event.modifiers.shift ? 1 : 0, event.text == Key.LeftArrow ? -0.01 : event.text == Key.RightArrow ? 0.01 : 0, event.text == Key.UpArrow ? -0.01 : event.text == Key.DownArrow ? 0.01 : 0);
+            return accept;
+        }
+
         // After a click on a look or a button the keys are still those of the video, not of what was clicked. The other
         // tabs have fields to type in.
         capture-key-pressed(event) => {
-            if (!FocusMode.keyboard && (Studio.tab == 0 || Studio.full)) { return self.play-key(event); }
+            if (!FocusMode.keyboard && self.crop-key(event) == EventResult.accept) { return accept; }
+            if (!FocusMode.keyboard && (Studio.cropping || Studio.tab == 0 || Studio.full)) { return self.play-key(event); }
             return reject;
         }
         key-pressed(event) => {
+            if (self.crop-key(event) == EventResult.accept) { return accept; }
             if (self.play-key(event) == EventResult.accept) { return accept; }
             if (event.text == Key.F1 || event.text == "?") { Studio.keys-open = true; return accept; }
+            // Everything else is about the drawing, which is not there meanwhile.
+            if (Studio.cropping && !event.modifiers.control) { return reject; }
             if (Studio.open && event.text == Key.F11) {
                 if (!event.repeat) { Studio.set-full(!Studio.full); }
                 return accept;
@@ -65,10 +83,23 @@ export component MainWindow inherits AppWindow {
                 }
                 return accept;
             }
+            if (Studio.open && (event.text == "d" || event.text == "D") && !event.modifiers.control && !event.modifiers.alt) {
+                if (!event.repeat) { Studio.toggle-compare(); }
+                return accept;
+            }
+            if (Studio.open && (event.text == "c" || event.text == "C") && !event.modifiers.control && !event.modifiers.alt) {
+                Studio.start-crop();
+                return accept;
+            }
+            // Without a video they have nothing else to do.
+            if (Studio.compare && !event.modifiers.control && (event.text == Key.LeftArrow || event.text == Key.RightArrow)) {
+                Studio.line-at = max(0, min(1, Studio.line-at + (event.text == Key.LeftArrow ? -1 : 1) * (event.modifiers.shift ? 0.1 : 0.02)));
+                return accept;
+            }
             if (!event.modifiers.control || event.modifiers.alt || (event.repeat && event.text != "z" && event.text != "y")) { return reject; }
             if (event.text == "o" || event.text == "\u{f}") { Studio.pick-file(); return accept; }
             if (event.text == "v" || event.text == "\u{16}") { Studio.paste(); return accept; }
-            if (!Studio.open) { return reject; }
+            if (!Studio.open || Studio.cropping) { return reject; }
             if (event.text == "c" || event.text == "C" || event.text == "\u{3}") {
                 if (event.modifiers.shift) { Studio.copy-picture(); } else { Studio.copy-text(); }
                 return accept;
@@ -95,14 +126,14 @@ export component MainWindow inherits AppWindow {
             if Studio.open: Tool {
                 icon: Icons.undo;
                 tip: "Undo (Ctrl+Z)";
-                enabled: Studio.can-undo;
+                enabled: Studio.can-undo && !Studio.cropping;
                 clicked => { Studio.undo(); }
             }
 
             if Studio.open: Tool {
                 icon: Glyphs.redo;
                 tip: "Redo (Ctrl+Y)";
-                enabled: Studio.can-redo;
+                enabled: Studio.can-redo && !Studio.cropping;
                 clicked => { Studio.redo(); }
             }
 
@@ -119,6 +150,7 @@ export component MainWindow inherits AppWindow {
                 kind: ButtonKind.plain;
                 small: true;
                 align-right: true;
+                enabled: !Studio.cropping;
                 rows: [
                     { text: "As text", icon: Icons.copy, keys: "Ctrl+C" },
                     { text: "As a picture", icon: Icons.presets, keys: "Ctrl+Shift+C" }
@@ -132,28 +164,13 @@ export component MainWindow inherits AppWindow {
 
             if Studio.open && Studio.saving: Saving { }
 
-            if Studio.open && Studio.kind == Kind.video && !Studio.saving: MenuButton {
-                text: "Export";
-                kind: ButtonKind.main;
-                small: true;
-                align-right: true;
-                rows: [
-                    { text: "MP4 video", sub: "With its sound", icon: Glyphs.film, keys: "Ctrl+S" },
-                    { text: "GIF", sub: "Without sound, for short ones", icon: Glyphs.loop },
-                    { text: "This frame", sub: "As a PNG picture", icon: Icons.presets }
-                ];
-                picked(i) => {
-                    if (i == 2) { Studio.export-picture(); } else { Studio.save-video(i == 0 ? "mp4" : "gif"); }
-                }
-            }
-
-            if Studio.open && Studio.kind == Kind.picture && !Studio.saving: Button {
+            if Studio.open && Studio.kind != Kind.camera && !Studio.saving: Button {
                 text: Studio.exporting ? "Exporting" : "Export";
-                tip: "Save as a PNG picture (Ctrl+S)";
+                tip: "Save it (Ctrl+S)";
                 kind: ButtonKind.main;
                 small: true;
-                enabled: !Studio.exporting;
-                clicked => { Studio.export-picture(); }
+                enabled: !Studio.exporting && !Studio.cropping;
+                clicked => { Studio.ask-export(); }
             }
 
             if Studio.open: Rectangle { width: 8px; }
@@ -181,7 +198,7 @@ export component MainWindow inherits AppWindow {
                 picked(i) => { root.file-picked(i); }
             }
 
-            Label { text: Studio.line; }
+            Label { text: Studio.cropping ? "" : Studio.line; }
         }
 
         brand := Words {
@@ -241,5 +258,6 @@ export component MainWindow inherits AppWindow {
     NameDialog { }
     CameraDialog { }
     CloseDialog { }
+    ExportDialog { }
     KeySheet { }
 }

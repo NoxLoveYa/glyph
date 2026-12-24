@@ -1,0 +1,127 @@
+import { FocusMode, FocusRing, KeyScope, Tokens } from "@nuk/nuk.slint";
+import { Studio } from "state.slint";
+
+// The original over the left part of the drawing, and the line between them, which is dragged or moved with the arrows.
+export component Compare inherits Rectangle {
+    // The drawing on the stage: only what is seen of it has a line.
+    in property <length> drawn-x;
+    in property <length> drawn-y;
+    in property <length> drawn-width;
+    in property <length> drawn-height;
+    in property <bool> still;
+    out property <bool> focused: scope.has-focus;
+    callback stirred();
+
+    property <length> left: max(0px, root.drawn-x);
+    property <length> top: max(0px, root.drawn-y);
+    property <length> right: min(root.width, root.drawn-x + root.drawn-width);
+    property <length> bottom: min(root.height, root.drawn-y + root.drawn-height);
+    property <length> line-x: round((root.left + (root.right - root.left) * Studio.line-at) / 1phx) * 1phx;
+
+    // It holds still until the first original is there, and while a key shows only that.
+    visible: Studio.source.width > 0 && !Studio.peek;
+
+    function move(by: float) { Studio.line-at = max(0, min(1, Studio.line-at + by)); }
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.line-x;
+        clip: true;
+
+        Image {
+            x: root.drawn-x;
+            y: root.drawn-y;
+            width: root.drawn-width;
+            height: root.drawn-height;
+            source: Studio.source;
+            image-rendering: Studio.scale < 1 ? smooth : pixelated;
+        }
+    }
+
+    // Seen on every picture: white with a dark edge.
+    Rectangle {
+        x: root.line-x - 2px;
+        y: root.top;
+        width: 4px;
+        height: root.bottom - root.top;
+        background: #00000059;
+
+        Rectangle {
+            width: 2px;
+            background: white;
+        }
+    }
+
+    knob := Rectangle {
+        x: root.line-x - self.width / 2;
+        y: (root.top + root.bottom - self.height) / 2;
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
+        background: white;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: #00000080;
+        opacity: root.still ? 0 : 1;
+        animate opacity { duration: Tokens.dur; }
+
+        Path {
+            width: 18px;
+            height: 18px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M8.5 6.5L3 12l5.5 5.5M15.5 6.5L21 12l-5.5 5.5";
+            stroke: #171614;
+            stroke-width: 1.6px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+        }
+
+        FocusRing {
+            shown: scope.ring;
+            radius: 18px;
+        }
+    }
+
+    scope := KeyScope {
+        accessible-role: slider;
+        accessible-label: "Line between the original and the characters";
+        accessible-value: round(Studio.line-at * 100);
+        accessible-value-minimum: 0;
+        accessible-value-maximum: 100;
+        accessible-value-step: 2;
+        accessible-action-increment => { root.move(0.02); }
+        accessible-action-decrement => { root.move(-0.02); }
+        x: root.line-x - self.width / 2;
+        y: root.top;
+        width: 36px;
+        height: root.bottom - root.top;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) { root.move(event.modifiers.shift ? -0.1 : -0.02); return accept; }
+            if (event.text == Key.RightArrow) { root.move(event.modifiers.shift ? 0.1 : 0.02); return accept; }
+            if (event.text == Key.Home) { Studio.line-at = 0; return accept; }
+            if (event.text == Key.End) { Studio.line-at = 1; return accept; }
+            return reject;
+        }
+
+        TouchArea {
+            // Where on the line it is held.
+            property <length> held;
+            mouse-cursor: root.still ? none : ew-resize;
+            pointer-event(event) => {
+                root.stirred();
+                if (event.kind == PointerEventKind.down) {
+                    FocusMode.keyboard = false;
+                    scope.focus();
+                    self.held = self.absolute-position.x + self.mouse-x - root.absolute-position.x - root.line-x;
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    Studio.line-at = max(0, min(1, (self.absolute-position.x + self.mouse-x - root.absolute-position.x - self.held - root.left) / max(1px, root.right - root.left)));
+                }
+            }
+        }
+    }
+}

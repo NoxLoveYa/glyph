@@ -557,10 +557,11 @@ impl Lens {
     }
 }
 
-/// The longest side to read a picture of this size at, for so many columns: four pixels for each, and enough for the
-/// original not to look poor. In steps, as every change opens the file again.
-pub fn most((width, height): (u32, u32), columns: u32) -> u32 {
-    let needed = u64::from(columns * 4) * u64::from(width.max(height)) / u64::from(width.max(1));
+/// The longest side to read a picture at that has one of `longest` pixels, where so many columns go across `width` of
+/// them: four pixels for each, and enough for the original not to look poor. In steps, as every change opens the file
+/// again.
+pub fn most(longest: u32, width: u32, columns: u32) -> u32 {
+    let needed = u64::from(columns * 4) * u64::from(longest) / u64::from(width.max(1));
     (needed as u32).clamp(1, 8192).next_multiple_of(640).max(1280)
 }
 

@@ -1,4 +1,6 @@
-import { Button, Dialog, Field, Ground, KeyCap, Label, Tokens, Words } from "@nuk/nuk.slint";
+import {
+    Button, Dialog, Field, Ground, KeyCap, Segments, SettingRow, Soft, Switch, Tokens, Words
+} from "@nuk/nuk.slint";
 import { Kind, Studio } from "state.slint";
 
 export component NameDialog inherits Dialog {
@@ -45,6 +47,74 @@ export component CameraDialog inherits Dialog {
             clicked => {
                 Studio.choosing = false;
                 Studio.pick-camera(i);
+            }
+        }
+    }
+}
+
+export component ExportDialog inherits Dialog {
+    property <bool> video: Studio.kind == Kind.video;
+    // Of both kinds the PNG is the one with a note about nothing.
+    property <bool> png: Studio.export-note == "";
+
+    open: Studio.asking-export;
+    title: "Export";
+    main: "Export";
+    accepted => {
+        Studio.asking-export = false;
+        Studio.export();
+    }
+    cancelled => { Studio.asking-export = false; }
+
+    VerticalLayout {
+        padding-top: 18px;
+
+        Segments {
+            name: "Format";
+            on: Ground.pop;
+            choices: root.video ? [{ text: "MP4 video" }, { text: "GIF" }, { text: "This frame", tip: "A PNG picture" }]
+                : [{ text: "PNG picture" }, { text: "Web page" }, { text: "Text file" }];
+            current: Studio.export-format;
+            picked(i) => { Studio.pick-format(i); }
+        }
+
+        Rectangle { height: 10px; }
+
+        SettingRow {
+            title: "Size";
+            text: Studio.export-pixels;
+
+            if Studio.export-size >= 0: Segments {
+                name: "Size";
+                on: Ground.pop;
+                low: true;
+                choices: [{ text: "Small" }, { text: "Medium" }, { text: "Large" }];
+                current: Studio.export-size;
+                picked(i) => { Studio.pick-export-size(i); }
+            }
+        }
+
+        // As high for every format, so that nothing moves under the pointer.
+        Rectangle {
+            height: 60px;
+
+            if root.png: SettingRow {
+                width: 100%;
+                title: "Transparent background";
+                text: "Only the characters are saved";
+
+                Switch {
+                    name: "Transparent background";
+                    checked: Studio.export-transparent;
+                    toggled(on) => { Studio.set-export-transparent(on); }
+                }
+            }
+
+            if !root.png: Soft {
+                width: 100%;
+                y: 11px;
+                text: Studio.export-note;
+                wrap: word-wrap;
             }
         }
     }
@@ -116,9 +186,10 @@ export component KeySheet inherits Dialog {
         for row in root.video ? root.playing : root.looking: Keys { what: row; }
 
         for row in [
-            { keys: ["Ctrl", "O"], does: "Open a picture or a video" },
-            { keys: ["Ctrl", "V"], does: "Paste a picture or a copied file" },
-            { keys: ["Ctrl", "S"], does: root.video ? "Save as an MP4 video" : "Export as a PNG picture" },
+            { keys: ["D"], does: root.video ? "Compare with the original" : "Compare with the original; arrows move the line" },
+            { keys: ["C"], does: "Crop; Enter applies it" },
+            { keys: ["Ctrl", "O"], does: "Open a file; Ctrl+V pastes a picture or a file" },
+            { keys: ["Ctrl", "S"], does: "Export; Enter takes what was chosen last" },
             { keys: ["Ctrl", "C"], does: "Copy as text; with Shift as a picture" },
             { keys: ["Ctrl", "Z"], does: "Undo; Ctrl+Y redoes" },
             { keys: ["F11"], does: "Full screen; Esc leaves it" },

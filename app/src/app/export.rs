@@ -1,0 +1,125 @@
+//! The dialog that asks what to save, and the saving.
+
+use super::*;
+use crate::{
+    Kind,
+    export::{self, Format, Size},
+    worker::Export,
+};
+
+impl App {
+    /// Opens the dialog, if there is something to save now.
+    pub fn ask_export(&self) {
+        self.with(|studio| {
+            let busy = studio.get_exporting()
+                || studio.get_saving()
+                || studio.get_cropping()
+                || studio.get_kind() == Kind::Camera;
+            if studio.get_open() && !busy {
+                // Or "This frame" would be another one by the time it is saved.
+                if studio.get_kind() == Kind::Video && studio.get_playing() {
+                    self.toggle_playing();
+                }
+                self.say_export(studio);
+                studio.set_asking_export(true);
+            }
+        });
+    }
+
+    pub fn pick_format(&self, i: usize) {
+        self.choose_export(|state, video| {
+            let formats = if video { Format::VIDEO } else { Format::PICTURE };
+            *(if video { &mut state.left.export.video } else { &mut state.left.export.picture }) = formats[i];
+        });
+    }
+
+    pub fn pick_size(&self, i: usize) {
+        self.choose_export(|state, video| {
+            let export = &mut state.left.export;
+            if let Some(size) = export.size(export.format(video)) {
+                *size = Size::ALL[i];
+            }
+        });
+    }
+
+    pub fn set_transparent(&self, on: bool) {
+        self.choose_export(|state, _| state.left.export.transparent = on);
+    }
+
+    fn choose_export(&self, choose: impl FnOnce(&mut State, bool)) {
+        self.with(|studio| {
+            choose(&mut self.state(), studio.get_kind() == Kind::Video);
+            self.say_export(studio);
+        });
+        self.save_soon();
+    }
+
+    /// Shows what is chosen and what that gives.
+    pub(super) fn say_export(&self, studio: &Studio) {
+        let sound = self.has_sound();
+        let state = self.state();
+        let video = studio.get_kind() == Kind::Video;
+        let mut export = state.left.export;
+        let format = export.format(video);
+        let formats = if video { Format::VIDEO } else { Format::PICTURE };
+        studio.set_export_format(row(formats.iter().position(|other| *other == format)));
+        studio.set_export_transparent(export.transparent);
+        let size = export.size(format).copied();
+        studio.set_export_size(row(size.and_then(|size| Size::ALL.iter().position(|other| *other == size))));
+        let Some(shown) = state.grid else { return };
+        studio.set_export_pixels(match size {
+            Some(size) => {
+                let picture = state.turn.size(state.size);
+                let grid = export::grid(format, size, picture, shown.columns, shown.aspect);
+                let (width, height) = export::pixels(format, grid);
+                format!("{width} by {height} pixels").into()
+            }
+            None => studio.get_line(),
+        });
+        studio.set_export_note(
+            match format {
+                Format::Png => "",
+                Format::Html => "Opens in any browser. Another computer may show another font.",
+                Format::Text => "Only the characters, no colours. They line up in a font for code.",
+                Format::Mp4 if sound => "Plays everywhere, with its sound.",
+                Format::Mp4 => "Plays everywhere.",
+                Format::Gif if size == Some(Size::Large) => {
+                    "Without sound. At this size every second takes long and makes the file big."
+                }
+                Format::Gif => "Without sound. Long ones get slow and big.",
+            }
+            .into(),
+        );
+    }
+
+    /// The folder and the name to propose, and how the file ends.
+    pub fn export_name(&self) -> Option<(PathBuf, String, &'static str)> {
+        let window = self.window.upgrade()?;
+        let video = Studio::get(&window).get_kind() == Kind::Video;
+        let state = self.state();
+        let end = state.left.export.format(video).end();
+        let stem = state.file.file_stem()?.to_string_lossy().into_owned();
+        Some(match state.file.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+            Some(folder) => (folder.into(), format!("{stem} glyph.{end}"), end),
+            None => {
+                let folder = state.left.folder.clone().unwrap_or_default();
+                let name = save::free(&folder, &format!("{stem} glyph"), end);
+                (folder, name, end)
+            }
+        })
+    }
+
+    /// Saves what is chosen.
+    pub fn export(&self, path: PathBuf) {
+        self.with(|studio| {
+            let mut export = self.state().left.export;
+            let format = export.format(studio.get_kind() == Kind::Video);
+            let size = export.size(format).copied().unwrap_or_default();
+            if matches!(format, Format::Mp4 | Format::Gif) {
+                return self.save_video(path, size);
+            }
+            studio.set_exporting(true);
+            self.send(Command::Export(Export { path, format, size, transparent: export.transparent }));
+        });
+    }
+}

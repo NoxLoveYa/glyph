@@ -1,5 +1,7 @@
 //! The picture as characters, drawn by the GPU.
 
+use std::sync::{PoisonError, RwLock};
+
 use wgpu::util::DeviceExt as _;
 
 mod html;
@@ -102,6 +104,10 @@ fn texture(device: &wgpu::Device, (width, height): (u32, u32), format: wgpu::Tex
 fn view(texture: &wgpu::Texture) -> wgpu::TextureView {
     texture.create_view(&Default::default())
 }
+
+/// Held for reading while work is handed to the GPU. Who changes the size of a window holds it for writing: wgpu panics
+/// when another thread hands in work meanwhile.
+pub static SUBMITTING: RwLock<()> = RwLock::new(());
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
@@ -420,6 +426,11 @@ impl Renderer {
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
+        self.submit(encoder);
+    }
+
+    fn submit(&self, encoder: wgpu::CommandEncoder) {
+        let _submitting = SUBMITTING.read().unwrap_or_else(PoisonError::into_inner);
         self.queue.submit([encoder.finish()]);
     }
 
@@ -454,7 +465,7 @@ impl Renderer {
             },
             texture.size(),
         );
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder);
         buffer.map_async(wgpu::MapMode::Read, .., |_| {});
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU is gone");
         let mapped = buffer.get_mapped_range(..).expect("mapped just now");

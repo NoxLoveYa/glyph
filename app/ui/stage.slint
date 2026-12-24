@@ -1,4 +1,6 @@
 import { FocusMode, KeyScope, Tokens } from "@nuk/nuk.slint";
+import { Compare } from "compare.slint";
+import { CropFrame } from "crop.slint";
 import { Studio } from "state.slint";
 
 // The drawing on its ground. The wheel goes nearer and further; what is larger than the stage is dragged.
@@ -29,6 +31,21 @@ export component Stage inherits Rectangle {
         }
     }
 
+    property <bool> comparing: Studio.compare;
+    // The line had the focus, which goes with it without a word.
+    property <bool> line-focused;
+    changed comparing => {
+        if (!root.comparing && root.line-focused) {
+            root.line-focused = false;
+            scope.focus();
+        }
+    }
+
+    property <bool> cropping: Studio.cropping;
+    changed cropping => {
+        if (!root.cropping) { scope.focus(); }
+    }
+
     init => { root.tell-size(); }
     changed pixels-wide => { root.tell-size(); }
     changed pixels-high => { root.tell-size(); }
@@ -38,9 +55,9 @@ export component Stage inherits Rectangle {
     background: Studio.ground;
     clip: true;
     accessible-role: image;
-    accessible-label: Studio.name + ", " + Studio.line;
+    accessible-label: Studio.name + (Studio.cropping ? "" : ", " + Studio.line);
 
-    Image {
+    drawing := Image {
         x: root.place(root.width, root.drawn-width, Studio.centre-x);
         y: root.place(root.height, root.drawn-height, Studio.centre-y);
         width: root.drawn-width;
@@ -81,6 +98,23 @@ export component Stage inherits Rectangle {
             }
             return accept;
         }
+    }
+
+    if Studio.cropping && Studio.crop-ready: CropFrame {
+        drawn-x: drawing.x;
+        drawn-y: drawing.y;
+        drawn-width: root.drawn-width;
+        drawn-height: root.drawn-height;
+    }
+
+    if Studio.compare && !Studio.cropping: Compare {
+        drawn-x: drawing.x;
+        drawn-y: drawing.y;
+        drawn-width: root.drawn-width;
+        drawn-height: root.drawn-height;
+        still: root.still;
+        stirred => { root.stirred(); }
+        changed focused => { root.line-focused = self.focused; }
     }
 
     // A dark ground on the dark page.

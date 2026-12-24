@@ -2,15 +2,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError, RwLockWriteGuard},
+    time::Duration,
 };
 
+use engine::render::SUBMITTING;
 use slint::{CloseRequestResponse, ComponentHandle, GraphicsAPI, RenderingState, wgpu_30::WGPUConfiguration};
 
 use app::App;
 
 mod app;
+mod crop;
+mod export;
 mod looks;
 mod play;
 mod save;
@@ -28,6 +33,11 @@ const FILES: &[&str] = &[
     "m4v", "wmv", "mpg", "mpeg", "ts", "mts", "flv", "ogv", "3gp",
 ];
 
+thread_local! {
+    static RESIZING: RefCell<Option<RwLockWriteGuard<'static, ()>>> = const { RefCell::new(None) };
+    static RESIZES: Cell<u32> = const { Cell::new(0) };
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !nuk::install_backend_with(|s| s.require_wgpu_30(WGPUConfiguration::default())) {
         return Err("Glyph needs a graphics card with DirectX 12 or Vulkan.".into());
@@ -38,6 +48,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let gpu = app.clone();
     window.window().set_rendering_notifier(move |state, api| {
+        if let RenderingState::BeforeRendering = state {
+            RESIZING.take();
+        }
         if let (RenderingState::RenderingSetup, GraphicsAPI::WGPU30 { device, queue, .. }) = (state, api) {
             gpu.gpu(device, queue);
         }
@@ -96,8 +109,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let to = app.clone();
     window.on_save(move || to.save());
+    let (to, over) = (app.clone(), window.as_weak());
+    window.global::<Shell>().on_escape(move || {
+        if over.unwrap().global::<Studio>().get_cropping() { to.end_crop(false) } else { to.set_full(false) }
+    });
     let to = app.clone();
-    window.global::<Shell>().on_escape(move || to.set_full(false));
+    studio.on_start_crop(move || to.start_crop());
+    let to = app.clone();
+    studio.on_end_crop(move |apply| to.end_crop(apply));
+    let to = app.clone();
+    studio.on_grab_crop(move || to.grab_crop());
+    let to = app.clone();
+    studio.on_drag_crop(move |at_x, at_y, x, y| to.drag_crop((at_x, at_y), (x, y)));
+    let to = app.clone();
+    studio.on_shape_crop(move |i| to.shape_crop(i));
+    let to = app.clone();
+    studio.on_reset_crop(move || to.reset_crop());
     let to = app.clone();
     window.window().on_close_requested(move || {
         if !to.may_close() {
@@ -124,17 +151,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let dialog = |d: rfd::AsyncFileDialog| d.add_filter("Fonts", &["ttf", "otf", "ttc", "otc"]);
         ask(&over, &to, dialog, Asked::Open, |app, path| app.open_font(path));
     });
+    let to = app.clone();
+    studio.on_ask_export(move || to.ask_export());
+    let to = app.clone();
+    window.global::<Shell>().on_save(move || to.ask_export());
+    let to = app.clone();
+    studio.on_pick_format(move |i| to.pick_format(i as usize));
+    let to = app.clone();
+    studio.on_pick_export_size(move |i| to.pick_size(i as usize));
+    let to = app.clone();
+    studio.on_set_export_transparent(move |on| to.set_transparent(on));
     let (to, over) = (app.clone(), window.as_weak());
-    let picture = move || {
-        let Some((folder, name)) = to.export_name("png") else { return };
-        ask(&over, &to, |d| to_save(d, "png", &folder, &name), Asked::Save, |app, path| app.export(path));
-    };
-    studio.on_export_picture(picture.clone());
-    let over = window.as_weak();
-    window.global::<Shell>().on_save(move || match over.unwrap().global::<Studio>().get_kind() {
-        Kind::Picture => picture(),
-        Kind::Video => over.unwrap().global::<Studio>().invoke_save_video("mp4".into()),
-        Kind::Camera => {}
+    studio.on_export(move || {
+        let Some((folder, name, end)) = to.export_name() else { return };
+        ask(&over, &to, |d| to_save(d, end, &folder, &name), Asked::Save, |app, path| app.export(path));
     });
 
     let (to, over) = (app.clone(), window.as_weak());
@@ -148,7 +178,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 studio.set_dragging(false);
                 to.open(path.clone());
             }
-            nuk::WindowEvent::Moved(_) | nuk::WindowEvent::Resized(_) => to.save_soon(),
+            nuk::WindowEvent::Moved(_) => to.save_soon(),
+            nuk::WindowEvent::Resized(_) => {
+                resizing();
+                to.save_soon();
+            }
             _ => {}
         }
     });
@@ -165,6 +199,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     window.run()?;
     Ok(())
+}
+
+/// Slint is about to give its surface another size: until it draws again nobody else hands work to the GPU.
+fn resizing() {
+    RESIZING.with_borrow_mut(|held| {
+        held.get_or_insert_with(|| SUBMITTING.write().unwrap_or_else(PoisonError::into_inner));
+    });
+    // A covered window is not drawn. Only the last resize lets go, or one before would while this one is not drawn yet.
+    let last = RESIZES.get().wrapping_add(1);
+    RESIZES.set(last);
+    slint::Timer::single_shot(Duration::from_millis(50), move || {
+        if RESIZES.get() == last {
+            RESIZING.take();
+        }
+    });
 }
 
 /// The timeline, the camera, and saving what moves.
@@ -195,21 +244,19 @@ fn connect_video(window: &MainWindow, app: &Arc<App>) {
     studio.on_cancel_saving(move || to.cancel_job());
     let to = app.clone();
     studio.on_close_anyway(move || to.close_anyway());
-    let movie = |then: fn(&Arc<App>, PathBuf)| {
-        let (to, over) = (app.clone(), window.as_weak());
-        move |end: slint::SharedString| {
-            let Some((folder, name)) = to.movie_name(&end) else { return };
-            ask(&over, &to, |d| to_save(d, &end, &folder, &name), Asked::Save, then);
-        }
-    };
-    studio.on_save_video(movie(|app, path| app.save_video(path)));
-    studio.on_record(movie(|app, path| app.record(path)));
+    let (to, over) = (app.clone(), window.as_weak());
+    studio.on_record(move |end| {
+        let Some((folder, name)) = to.recording_name(&end) else { return };
+        ask(&over, &to, |d| to_save(d, &end, &folder, &name), Asked::Save, |app, path| app.record(path));
+    });
 }
 
 fn to_save(dialog: rfd::AsyncFileDialog, end: &str, folder: &Path, name: &str) -> rfd::AsyncFileDialog {
     let kind = match end {
         "mp4" => "MP4 video",
         "gif" => "GIF",
+        "html" => "Web page",
+        "txt" => "Text file",
         _ => "PNG picture",
     };
     dialog.add_filter(kind, &[end]).set_directory(folder).set_file_name(name)

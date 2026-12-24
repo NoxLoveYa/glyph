@@ -138,13 +138,19 @@ export component Adjust inherits Side {
         }
 
         SettingRow {
-            title: "Turn";
+            title: "Crop and turn";
 
             // The last icon, not its fill, stands on the edge of the others.
             HorizontalLayout {
                 padding-right: -7px;
                 cross-axis-alignment: center;
 
+                Tool {
+                    icon: Glyphs.crop;
+                    tip: Studio.recording ? "Not while it records" : "Crop (C)";
+                    enabled: !Studio.recording;
+                    clicked => { Studio.start-crop(); }
+                }
                 Tool { icon: Glyphs.turn-left; tip: "Turn left"; clicked => { Studio.turn(0); } }
                 Tool { icon: Glyphs.turn-right; tip: "Turn right"; clicked => { Studio.turn(1); } }
                 Tool { icon: Glyphs.flip; tip: "Flip left and right"; clicked => { Studio.turn(2); } }
