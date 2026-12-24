@@ -153,7 +153,7 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
         turn: Turn::default(),
         recording: Weak::new(),
         view: None,
-        aspect: None,
+        aspect: Aspect::default(),
         looks: Vec::new(),
         card: (0, 0),
         undrawn: Vec::new(),
@@ -279,8 +279,10 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
         if stale {
             match worker.show() {
                 Some(Ok(shown)) => {
-                    if let Some(job) = worker.recording.upgrade() {
-                        worker.tell_view(&job);
+                    if let Some(job) = worker.recording.upgrade()
+                        && let Some(view) = &worker.view
+                    {
+                        job.follow(&view.look);
                     }
                     // Told only when nothing was waiting, or drawings would pile up while the window is busy.
                     if showing.lock().unwrap_or_else(PoisonError::into_inner).replace(shown).is_none() {
@@ -341,8 +343,7 @@ struct Worker {
     next: bool,
     view: Option<View>,
     recording: Weak<Job>,
-    /// The last height of a cell by its width, and what it is of.
-    aspect: Option<(Font, f32, f32)>,
+    aspect: Aspect,
     looks: Vec<Look>,
     /// The size of a card in pixels.
     card: (u32, u32),
@@ -413,7 +414,7 @@ impl Worker {
         let view = self.view.as_mut()?;
         let choose = std::mem::take(&mut view.choose_columns);
         let mut view = view.clone();
-        let aspect = match self.aspect(&view.look) {
+        let aspect = match self.aspect.of(&self.fonts, &view.look) {
             Ok(aspect) => aspect,
             Err(e) => return Some(Err(e)),
         };
@@ -503,7 +504,7 @@ impl Worker {
     ) -> Option<Result<(&Renderer, Look, Grid), Error>> {
         let look = self.view.clone()?.look;
         let picture = self.size()?;
-        let aspect = match self.aspect(&look) {
+        let aspect = match self.aspect.of(&self.fonts, &look) {
             Ok(aspect) => aspect,
             Err(e) => return Some(Err(e)),
         };
@@ -515,17 +516,23 @@ impl Worker {
     fn size(&self) -> Option<(u32, u32)> {
         self.opened.as_ref().map(|opened| self.turn.size(opened.size))
     }
+}
 
-    fn aspect(&mut self, look: &Look) -> Result<f32, Error> {
-        if let Some((font, line_height, aspect)) = &self.aspect
+/// The height of a cell by its width, kept with what it is of: finding it out reads the font file.
+#[derive(Default)]
+pub struct Aspect(Option<(Font, f32, f32)>);
+
+impl Aspect {
+    pub fn of(&mut self, fonts: &Fonts, look: &Look) -> Result<f32, Error> {
+        if let Some((font, line_height, aspect)) = &self.0
             && look.style.uses_font()
             && (font, *line_height) == (&look.font, look.line_height)
         {
             return Ok(*aspect);
         }
-        let aspect = self.fonts.aspect(look)?;
+        let aspect = fonts.aspect(look)?;
         if look.style.uses_font() {
-            self.aspect = Some((look.font.clone(), look.line_height, aspect));
+            self.0 = Some((look.font.clone(), look.line_height, aspect));
         }
         Ok(aspect)
     }

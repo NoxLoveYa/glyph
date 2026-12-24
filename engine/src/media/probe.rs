@@ -1,5 +1,6 @@
 //! What a file is, by its content: a still picture or something that moves.
 
+use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -119,10 +120,10 @@ pub fn probe_with(path: &Path, cancel: &Cancellers) -> Result<Media, Error> {
 }
 
 /// The codec of the file's sound, if it has any that FFmpeg can find.
-pub(super) fn sound_codec(path: &Path, canceller: &Canceller) -> Option<String> {
+pub(super) fn sound_codec(file: File, canceller: &Canceller) -> Option<String> {
     let mut command = ffmpeg();
     command.args(["-loglevel", "info"]);
-    input(&mut command, open(path).ok()?);
+    input(&mut command, file);
     // With nothing to write FFmpeg fails, after it has said what is in the file.
     let (output, _) = canceller.run(&mut command, &[]).ok()??;
     parse_info(&String::from_utf8_lossy(&output.stderr)).sound

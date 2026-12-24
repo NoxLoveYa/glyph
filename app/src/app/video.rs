@@ -389,12 +389,15 @@ impl App {
         self.with(|studio| {
             studio.set_recording(recording);
             studio.set_saving(!recording);
+            studio.set_saving_recording(recording);
         });
         Some(job)
     }
 
     pub fn stop_recording(&self) {
-        let Some(true) = self.state().moving.job.as_ref().map(|job| job.recording) else { return };
+        let Some(job) = self.state().moving.job.clone().filter(|job| job.recording) else { return };
+        // First of all: what is looked at from here on is not part of it.
+        job.stop();
         self.player(|player| player.set(|wanted| wanted.recorder = None));
         self.with(|studio| {
             studio.set_recording(false);
@@ -403,10 +406,10 @@ impl App {
         self.progress(&Progress::Finishing);
     }
 
-    /// Gives up on what is being saved.
+    /// Gives up on what is being saved. Not on a recording: it can't be made again.
     pub fn cancel_job(&self) {
         // Not under the lock: it waits for FFmpeg to end.
-        let job = self.state().moving.job.clone();
+        let job = self.state().moving.job.clone().filter(|job| !job.recording);
         if let Some(job) = job {
             job.cancel();
         }
@@ -446,6 +449,15 @@ impl App {
             Ok(Saved::Whole) => format!("Saved {}", name(&path)),
             Ok(Saved::Silent) => format!("Saved {}, but without its sound", name(&path)),
             Ok(Saved::Cancelled) => String::new(),
+            // Where it is has to be read: the window stays, also if it was to close.
+            Ok(Saved::Elsewhere(at)) => {
+                let text = format!("Glyph couldn't write {}. The recording is at {}.", name(&path), at.display());
+                return kit(|kit| kit.error_with(&text, "Show in folder", move || show_in_folder(&at)));
+            }
+            Ok(Saved::Cut(at)) => {
+                let text = format!("The recording broke off. What was saved of it is at {}.", at.display());
+                return kit(|kit| kit.error_with(&text, "Show in folder", move || show_in_folder(&at)));
+            }
             Err(e) => return fail(&e),
         };
         if closing {

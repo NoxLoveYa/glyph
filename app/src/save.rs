@@ -2,6 +2,7 @@
 //! preview goes on beside it and nothing depends on the window being drawn.
 
 use std::{
+    fs::File,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -16,14 +17,14 @@ use engine::{
     font::Fonts,
     grid::Grid,
     look::Look,
-    media::{Canceller, Clip, Movie, Saved, Video},
+    media::{Cancellers, Clip, Movie, Saved, Video},
 };
 use slint::wgpu_30::wgpu;
 
 use crate::{
     export::{self, Format, Size},
     settings::Turn,
-    worker::{Drawer, largest, turned},
+    worker::{Aspect, Drawer, largest, turned},
 };
 
 /// The most frames in a second of a GIF.
@@ -49,29 +50,33 @@ pub struct Job {
     size: Size,
     /// Of a camera, so there is no second chance.
     pub recording: bool,
-    /// How it is drawn. A recording follows it.
+    /// How it is drawn. A recording follows the look, not the crop and turn.
     pub view: Mutex<(Look, Turn)>,
-    cancelled: AtomicBool,
-    cancellers: Mutex<Vec<Canceller>>,
+    /// Of a recording: what is looked at from then on is not part of it.
+    stopped: AtomicBool,
+    cancellers: Cancellers,
 }
 
 impl Job {
     pub fn new(path: PathBuf, size: Size, recording: bool) -> Arc<Self> {
-        let cancelled = AtomicBool::new(false);
-        Arc::new(Self { path, size, recording, view: Mutex::default(), cancelled, cancellers: Mutex::default() })
+        let (view, stopped, cancellers) = Default::default();
+        Arc::new(Self { path, size, recording, view, stopped, cancellers })
     }
 
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        self.cancellers.lock().unwrap_or_else(PoisonError::into_inner).iter().for_each(Canceller::cancel);
+        self.cancellers.cancel();
     }
 
-    fn cancels(&self, canceller: Canceller) {
-        let mut cancellers = self.cancellers.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.cancelled.load(Ordering::SeqCst) {
-            canceller.cancel();
+    /// The look that is on now, for a recording. A crop or a turn made meanwhile is not: it was taken as it started.
+    pub fn follow(&self, look: &Look) {
+        let mut view = self.view.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.stopped.load(Ordering::SeqCst) {
+            view.0 = look.clone();
         }
-        cancellers.push(canceller);
+    }
+
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
     }
 
     fn view(&self) -> (Look, Turn) {
@@ -114,11 +119,14 @@ pub fn save(tools: &Tools, order: &Order, job: &Job, tell: &(impl Fn(Progress) +
     if job.gif() && clip.rate.0 * GIF_RATE.1 > GIF_RATE.0 * clip.rate.1 {
         clip.rate = GIF_RATE;
     }
+    // Held from the start: the sound is to be that of these pictures, also if another file takes its name meanwhile.
+    let source = File::open(&order.source).ok();
     let mut video = Video::open(&clip, order.part.0, order.most)?;
-    job.cancels(video.canceller());
+    job.cancellers.add(video.canceller());
     let mut first = Frame::default();
-    let Some(from) = video.read(&mut first)? else {
-        if job.cancelled.load(Ordering::SeqCst) {
+    // Pictures that start after the part ends are none of it.
+    let Some(from) = video.read(&mut first)?.filter(|from| from + 1e-6 < order.part.1) else {
+        if job.cancellers.cancelled() {
             return Ok(Saved::Cancelled);
         }
         return Err(Error {
@@ -133,9 +141,9 @@ pub fn save(tools: &Tools, order: &Order, job: &Job, tell: &(impl Fn(Progress) +
     let size = turn.size((clip.width, clip.height));
     let mut drawer = Drawer::new(&tools.device, &tools.queue);
     let grid = job.grid(tools, &look, size)?;
-    let sound = (clip.sound && !job.gif()).then_some((order.source.as_path(), from));
+    let sound = source.filter(|_| clip.sound && !job.gif()).map(|source| (source, from));
     let mut movie = Movie::create(&job.path, grid.size(), clip.rate, sound)?;
-    job.cancels(movie.canceller());
+    job.cancellers.add(movie.canceller());
 
     let (frames, to_draw) = sync_channel::<Frame>(WAITING);
     let (drawn, to_write) = sync_channel::<Frame>(WAITING);
@@ -180,7 +188,7 @@ pub fn save(tools: &Tools, order: &Order, job: &Job, tell: &(impl Fn(Progress) +
         reading.join().expect("the reading goes on")?;
         drawing.map(|()| movie)
     })?;
-    if job.cancelled.load(Ordering::SeqCst) {
+    if job.cancellers.cancelled() {
         return Ok(Saved::Cancelled);
     }
     tell(Progress::Finishing);
@@ -198,10 +206,14 @@ pub fn record(
     let (look, turn) = job.view();
     let size = job.grid(tools, &look, turn.size((frame.width, frame.height)))?.size();
     let rate = if job.gif() { GIF_RATE } else { RECORDED_RATE };
-    let mut movie = Movie::create(&job.path, size, rate, None)?;
-    job.cancels(movie.canceller());
+    let mut movie = Movie::record(&job.path, size, rate)?;
     let mut drawer = Drawer::new(&tools.device, &tools.queue);
+    let mut aspect = Aspect::default();
     let mut pace = Pace { rate: f64::from(rate.0) / f64::from(rate.1), start: seconds, written: 0 };
+    // The last look that could be drawn, for when one can't: its font file may be gone.
+    let mut good = look;
+    let mut bad = None;
+    let mut failure = None;
     loop {
         // Each is on show until the next one came.
         let next = frames.recv().ok();
@@ -209,13 +221,31 @@ pub fn record(
         if times > 0 {
             let (look, turn) = job.view();
             let picture = turned(&frame, turn);
-            let aspect = tools.fonts.aspect(&look)?;
-            let grid = largest((picture.width, picture.height), look.columns, aspect, size);
             drawer.renderer.set_picture(&picture);
-            drawer.draw(&tools.fonts, &look, grid, true)?;
-            let drawn = laid(drawer.renderer.read(), size, look.ground);
-            for _ in 0..times {
-                movie.write(&drawn)?;
+            let mut draw = |look: &Look| {
+                let aspect = aspect.of(&tools.fonts, look)?;
+                let grid = largest((picture.width, picture.height), look.columns, aspect, size);
+                drawer.draw(&tools.fonts, look, grid, true)?;
+                Ok::<Frame, Error>(laid(drawer.renderer.read(), size, look.ground))
+            };
+            let drawn = if bad.as_ref() == Some(&look) {
+                draw(&good)
+            } else {
+                match draw(&look) {
+                    Ok(drawn) => {
+                        good = look;
+                        Ok(drawn)
+                    }
+                    Err(e) => {
+                        eprintln!("{e} ({})", e.detail);
+                        bad = Some(look);
+                        draw(&good)
+                    }
+                }
+            };
+            if let Err(e) = drawn.and_then(|drawn| (0..times).try_for_each(|_| movie.write(&drawn))) {
+                failure = Some(e);
+                break;
             }
             tell(Progress::Recorded(pace.written as f64 / pace.rate));
         }
@@ -225,7 +255,14 @@ pub fn record(
         }
     }
     tell(Progress::Finishing);
-    movie.finish()
+    let Some(failure) = failure else { return movie.finish() };
+    // What there is until then is saved, and said to be only that.
+    match movie.finish() {
+        Ok(Saved::Whole) => Ok(Saved::Cut(job.path.clone())),
+        Ok(Saved::Elsewhere(at)) => Ok(Saved::Cut(at)),
+        Ok(saved) => Ok(saved),
+        Err(_) => Err(failure),
+    }
 }
 
 /// Makes frames that came at uneven times into a constant rate.
@@ -276,9 +313,13 @@ mod tests {
         task::{Context, Poll, Waker},
     };
 
-    use engine::media::{Media, probe};
+    use engine::{
+        look::Font,
+        media::{Media, probe},
+    };
 
     use super::*;
+    use crate::crop::Crop;
 
     fn now<T>(future: impl Future<Output = T>) -> T {
         let mut future = pin!(future);
@@ -347,7 +388,40 @@ mod tests {
         let order = Order { part: (3.5, 4.0), ..order };
         let job = Job::new(folder.join("sound.mp4"), Size::Medium, false);
         assert!(save(&tools, &order, &job, &|_| {}).unwrap_err().message.contains("only sound"));
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "the source and what was saved");
+        // And sound that starts before them: the first picture, at 0.4 s, is not part of the first 0.2 s.
+        let late = folder.join("late.mp4");
+        let made = Command::new("ffmpeg")
+            .args(["-v", "error", "-itsoffset", "0.4", "-i"])
+            .arg(&source)
+            .args(["-f", "lavfi", "-i", "sine=d=4", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac"])
+            .arg(&late)
+            .status();
+        assert!(made.unwrap().success());
+        let order = Order { source: late.clone(), clip: clip(&late), part: (0.0, 0.2), most: 1280 };
+        let job = Job::new(folder.join("before.mp4"), Size::Medium, false);
+        assert!(save(&tools, &order, &job, &|_| {}).unwrap_err().message.contains("only sound"));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 3, "the sources and what was saved");
+
+        // A recording of the left half of a camera, whose look turns into one that can't be drawn: it goes on with the
+        // last one. Once it is stopped, another look is not its own.
+        let job = Job::new(folder.join("camera.mp4"), Size::Medium, true);
+        let turn = Turn { crop: Crop { right: 0.5, ..Crop::default() }, ..Turn::default() };
+        let look = Look { columns: 40, ..Look::default() };
+        *job.view.lock().unwrap() = (look.clone(), turn);
+        let (send, frames) = sync_channel(3);
+        for seconds in [0.0, 0.5, 1.0] {
+            let frame = Frame { width: 320, height: 180, rgba: vec![200; 320 * 180 * 4] };
+            send.send((seconds, Arc::new(frame))).unwrap();
+        }
+        drop(send);
+        let gone = Look { font: Font::File(folder.join("gone.ttf")), ..look };
+        assert_eq!(record(&tools, &frames, &job, &|_| job.follow(&gone)).unwrap(), Saved::Whole);
+        let recorded = clip(&job.path);
+        assert!((recorded.duration.unwrap() - 31.0 / 30.0).abs() < 0.05, "{:?}", recorded.duration);
+        assert!(recorded.width < recorded.height, "the half, not the whole: {}x{}", recorded.width, recorded.height);
+        job.stop();
+        job.follow(&Look::default());
+        assert_eq!(job.view(), (gone, turn));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

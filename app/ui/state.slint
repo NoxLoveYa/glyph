@@ -63,6 +63,8 @@ export global Studio {
 
     // A video or a recording is being written: 0 to 1, "Saving 42%" and "20 s left".
     in property <bool> saving;
+    // It is a recording that is being finished: it can't be stopped.
+    in property <bool> saving-recording;
     in property <float> saved-share;
     in property <string> saving-text;
     in property <string> saving-left;
