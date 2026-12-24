@@ -27,6 +27,7 @@ use app::App;
 mod app;
 mod crop;
 mod export;
+mod licences;
 mod looks;
 mod play;
 mod save;
@@ -152,6 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let to = app.clone();
     kit.on_visible(move |visible| to.hide(!visible));
     connect_video(&window, &app);
+    connect_settings(&window, &app);
 
     let (to, over) = (app.clone(), window.as_weak());
     studio.on_pick_file(move || {
@@ -245,6 +247,16 @@ fn show_icon(window: &MainWindow) {
         os.set_taskbar_icon(icon(24.0));
     };
     slint::spawn_local(shown).expect("the window's thread");
+}
+
+fn connect_settings(window: &MainWindow, app: &Arc<App>) {
+    let studio = window.global::<Studio>();
+    let to = app.clone();
+    studio.on_pick_theme(move |i| to.pick_theme(i));
+    let to = app.clone();
+    studio.on_ask_ffmpeg(move || to.ask_ffmpeg());
+    let to = app.clone();
+    studio.on_read_notices(move || to.read_notices());
 }
 
 /// The timeline, the camera, and saving what moves.

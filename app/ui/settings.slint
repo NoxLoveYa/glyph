@@ -1,0 +1,195 @@
+import {
+    Button, Dialog, Ground, H3, Icon, Icons, Label, Link, ScrollArea, Segments, SettingRow, Tokens, Words
+} from "@nuk/nuk.slint";
+import { AboutSlint, Palette } from "std-widgets.slint";
+import { Ffmpeg, NoticeLine, Studio } from "state.slint";
+
+component About inherits HorizontalLayout {
+    property <bool> dark: Tokens.dark;
+
+    // The mark of Slint follows the palette of its own widgets.
+    changed dark => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
+    init => { Palette.color-scheme = self.dark ? ColorScheme.dark : ColorScheme.light; }
+
+    height: 84px;
+    spacing: 18px;
+
+    Image {
+        cross-axis-self-alignment: start;
+        width: 64px;
+        height: 64px;
+        source: @image-url("../assets/icon.png");
+        accessible-role: none;
+    }
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+
+        H3 { text: "Glyph " + Studio.version; }
+
+        Rectangle { height: 3px; }
+
+        Label {
+            min-width: 0px;
+            text: "Shows pictures, videos and your webcam as characters.";
+            wrap: word-wrap;
+        }
+
+        Rectangle { height: 6px; }
+
+        HorizontalLayout {
+            alignment: start;
+
+            Link {
+                small: true;
+                text: "github.com/NoxLoveYa/glyph";
+                clicked => { Platform.open-url("https://github.com/NoxLoveYa/glyph"); }
+            }
+        }
+    }
+
+    // Slint's licence asks for this mark.
+    Rectangle {
+        width: 82px;
+
+        // It has a margin of its own.
+        AboutSlint {
+            x: -12px;
+            y: -12px;
+            width: 106px;
+            height: 104px;
+        }
+    }
+}
+
+export component SettingsDialog inherits Dialog {
+    property <bool> reading;
+    // The licences were just left: the focus goes back to the button that opened them.
+    property <bool> left;
+    property <length> line: 20px;
+    // Whole lines, in what the title and the buttons leave of the window.
+    property <length> view: floor((Tokens.window-height - 230px) / root.line) * root.line;
+    property <length> at;
+    // Only the lines in view exist: the licences have thousands.
+    property <int> first: max(0, floor(-root.at / root.line));
+    property <int> count: min(Studio.notices.length - root.first, ceil(root.view / root.line) + 1);
+
+    function close() {
+        Studio.settings-open = false;
+        root.reading = false;
+        root.left = false;
+    }
+    function scroll(lines: int) {
+        root.at = min(0px, max(root.view - Studio.notices.length * root.line, root.at - lines * root.line));
+    }
+
+    open: Studio.settings-open;
+    wide: true;
+    title: root.reading ? "Licences" : "Settings";
+    text: root.reading ? "Glyph is MIT or Apache-2.0. It's built on the work of others." : "";
+    main: "Close";
+    cancel: "";
+    far: root.reading ? "Back" : "";
+    accepted => { root.close(); }
+    cancelled => {
+        if (root.reading) { root.far-clicked(); } else { root.close(); }
+    }
+    far-clicked => {
+        root.left = true;
+        root.reading = false;
+    }
+    key(event) => {
+        if (!root.reading) { return reject; }
+        if (event.text == Key.DownArrow) { root.scroll(3); return accept; }
+        if (event.text == Key.UpArrow) { root.scroll(-3); return accept; }
+        if (event.text == Key.PageDown) { root.scroll(root.view / root.line - 2); return accept; }
+        if (event.text == Key.PageUp) { root.scroll(2 - root.view / root.line); return accept; }
+        if (event.text == Key.Home) { root.scroll(-Studio.notices.length); return accept; }
+        if (event.text == Key.End) { root.scroll(Studio.notices.length); return accept; }
+        return reject;
+    }
+
+    if !root.reading: VerticalLayout {
+        padding-top: 12px;
+
+        SettingRow {
+            title: "Theme";
+
+            Segments {
+                name: "Theme";
+                on: Ground.pop;
+                choices: [{ text: "As Windows" }, { text: "Dark" }, { text: "Light" }];
+                current: Studio.theme;
+                picked(i) => { Studio.pick-theme(i); }
+            }
+        }
+
+        Rectangle { height: 8px; }
+
+        SettingRow {
+            title: "Video support";
+            wrap: true;
+            text: Studio.ffmpeg == Ffmpeg.beside ? "Works, with the FFmpeg that comes with Glyph."
+                : Studio.ffmpeg == Ffmpeg.installed ? "Works, with the FFmpeg installed on this PC."
+                : Studio.ffmpeg == Ffmpeg.none ? "FFmpeg is missing. Put ffmpeg.exe next to glyph.exe, then open the settings again."
+                : "Looking for FFmpeg";
+
+            if Studio.ffmpeg != Ffmpeg.asking: Icon {
+                size: 22px;
+                glyph: Studio.ffmpeg == Ffmpeg.none ? Icons.alert : Icons.check-circle;
+                tint: Studio.ffmpeg == Ffmpeg.none ? Studio.red : Tokens.ink;
+            }
+        }
+
+        SettingRow {
+            title: "Licences";
+            text: "Glyph's own, and those of what it's built on";
+
+            Button {
+                text: "Read";
+                name: "Read the licences";
+                small: true;
+                on: Ground.pop;
+                init => {
+                    if (root.left) { self.focus(); }
+                }
+                clicked => {
+                    Studio.read-notices();
+                    root.at = 0px;
+                    root.reading = true;
+                    root.focus-button();
+                }
+            }
+        }
+
+        Rectangle { height: 22px; }
+
+        About { }
+    }
+
+    if root.reading: VerticalLayout {
+        padding-top: 14px;
+
+        ScrollArea {
+            height: root.view;
+            content-y <=> root.at;
+            content-height: Studio.notices.length * root.line;
+            tint: Tokens.pop-tone;
+
+            for i in root.count: Words {
+                property <NoticeLine> entry: Studio.notices[root.first + i];
+
+                x: 0px;
+                y: (root.first + i) * root.line;
+                width: 440px;
+                height: root.line;
+                text: self.entry.text;
+                color: self.entry.heading ? Tokens.ink : Tokens.soft;
+                font-size: self.entry.heading ? Tokens.text-body : Tokens.text-label;
+                font-weight: self.entry.heading ? Tokens.weight-title : Tokens.weight-text;
+                overflow: elide;
+            }
+        }
+    }
+}

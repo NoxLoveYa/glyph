@@ -16,6 +16,7 @@ use crate::{export::Choices, settings::Settings};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Left {
+    pub theme: Theme,
     pub settings: Settings,
     pub font_files: Vec<PathBuf>,
     /// Newest first.
@@ -28,6 +29,15 @@ pub struct Left {
     /// The name of the camera used last.
     pub camera: Option<String>,
     pub export: Choices,
+}
+
+/// The kit's own can't be saved. In the order of the choices in the settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -126,6 +136,7 @@ mod tests {
         assert_eq!(load::<Left>(&path).unwrap(), None, "no file yet");
 
         let mut left = Left { recent: vec!["C:\\été\\a b.png".into()], ..Left::default() };
+        left.theme = Theme::Light;
         left.window = Some(Place { x: -5, y: 7, width: 900.5, height: 600.0, maximised: true });
         left.settings.look = Look {
             style: Style::Edges,
@@ -143,6 +154,7 @@ mod tests {
         let older: Left = load(&path).unwrap().unwrap();
         assert_eq!(older.settings.look, Look { contrast: 0.5, ..Look::default() }, "missing fields have defaults");
         assert_eq!(older.export, Choices { transparent: true, ..Choices::default() });
+        assert_eq!(older.theme, Theme::System, "from before there was one");
         let before_dithering = r#"{ "columns": 80, "style": "Edges", "font": { "Named": "VT323" }, "characters": " .#",
             "line_height": 0.8, "exposure": 0.0, "contrast": 0.0, "gamma": 1.0, "invert": true, "ink": { "One": [1, 2, 3] },
             "ground": [4, 5, 6] }"#;
