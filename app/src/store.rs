@@ -134,9 +134,16 @@ mod tests {
         save(&path, &left).unwrap();
         assert_eq!(load(&path).unwrap(), Some(left));
 
-        std::fs::write(&path, r#"{ "settings": { "look": { "contrast": 0.5 } } }"#).unwrap();
+        std::fs::write(&path, r#"{ "settings": { "look": { "contrast": 0.5 } }, "export": { "transparent": true } }"#)
+            .unwrap();
         let older: Left = load(&path).unwrap().unwrap();
         assert_eq!(older.settings.look, Look { contrast: 0.5, ..Look::default() }, "missing fields have defaults");
+        assert_eq!(older.export, Choices { transparent: true, ..Choices::default() });
+        assert_eq!(
+            serde_json::from_str::<Left>("{}").unwrap().export,
+            Choices::default(),
+            "from before there were any"
+        );
 
         for (broken, kept) in [("{ \"settings\": ", "settings.json.bak"), ("[1]", "settings.json.1.bak")] {
             std::fs::write(&path, broken).unwrap();
