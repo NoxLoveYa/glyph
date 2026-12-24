@@ -1,6 +1,8 @@
 ; Joins an Inno Setup script to the window of the kit. Include it at the end of the script, after app.iss. It
 ; - installs the window without a package as {app}\uninstall.exe, which the settings of Windows start,
 ; - closes the running app, and stops before anything is changed when a file of it can't be replaced,
+; - removes a link that stands where a folder of the app goes, before a file is touched: the script that includes this
+;   one has Folders, those folders, each ended with |,
 ; - tells the window what happens,
 ; - deletes the app's files in its data folder for /DELETEDATA.
 ; It uses event attributes, so the script can have the same event functions; they run after these. Theirs to use:
@@ -51,6 +53,41 @@ end;
 procedure SayWhy(const Sentence: String);
 begin
   TellWindow('say ' + Sentence);
+end;
+
+function IsLink(const Path: String): Boolean;
+var
+  Found: TFindRec;
+begin
+  Result := FindFirst(Path, Found);
+  if Result then
+  begin
+    Result := Found.Attributes and ReparsePoint <> 0;
+    FindClose(Found);
+  end;
+end;
+
+{ Inno Setup would replace and delete files through a folder of the app that is a link, wherever it leads. The link goes,
+  what is behind it stays. Not the folder of the app itself: people move programs to another drive that way. }
+function UnlinkFolders: Boolean;
+var
+  Rest, Path: String;
+begin
+  Result := True;
+  Rest := '{#Folders}';
+  while Result and (Pos('|', Rest) > 0) do
+  begin
+    Path := ExpandConstant('{app}\') + Copy(Rest, 1, Pos('|', Rest) - 1);
+    Delete(Rest, 1, Pos('|', Rest));
+    if IsLink(Path) then
+    begin
+      Result := RemoveDir(Path);
+      if Result then
+        Log('Removed the link ' + Path)
+      else
+        SayWhy(Path + ' is a link that can''t be removed. Delete it, then try again.');
+    end;
+  end;
 end;
 
 { A program that runs, or a file another program holds: Windows would not let it be replaced. }
@@ -144,7 +181,9 @@ function WindowPrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if not CloseApp then
-    Result := '{#AppName} is still in use. Close it, then try again.';
+    Result := '{#AppName} is still in use. Close it, then try again.'
+  else if not UnlinkFolders then
+    Result := 'A link in the folder of {#AppName} can''t be removed.';
 end;
 
 <event('CurInstallProgressChanged')>
@@ -187,18 +226,6 @@ begin
     if CompareText(ParamStr(I), '/DELETEDATA') = 0 then
       DeletesData := True;
   Result := True;
-end;
-
-function IsLink(const Path: String): Boolean;
-var
-  Found: TFindRec;
-begin
-  Result := FindFirst(Path, Found);
-  if Result then
-  begin
-    Result := Found.Attributes and ReparsePoint <> 0;
-    FindClose(Found);
-  end;
 end;
 
 function IsNumber(const Text: String): Boolean;
@@ -277,6 +304,8 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     if not CloseApp then
+      Abort;
+    if not UnlinkFolders then
       Abort;
     TellWindow('step remove');
   end

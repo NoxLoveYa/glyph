@@ -1,7 +1,8 @@
 # The installer window of native-ui-kit (its `installer/`, v2.5.0). What is Glyph's own is in app.iss. It differs from
-# the kit's where removing deletes only Glyph's files (window.iss, src/installed.rs), where a desktop shortcut that is
-# not this installation's stays (setup.iss), where the uninstaller is in the job from its start (src/engine.rs), and in
-# the sentence about an open app (src/words.rs), since Glyph cannot be told to quit.
+# the kit's where removing deletes only Glyph's files (window.iss, src/installed.rs), where a shortcut that is not this
+# installation's stays (setup.iss), where a link in place of a folder of the app is removed (window.iss, build.ps1),
+# where the uninstaller is in the job from its start (src/engine.rs), and in the sentence about an open app
+# (src/words.rs), since Glyph cannot be told to quit.
 [package]
 name = "glyph-setup"
 version.workspace = true

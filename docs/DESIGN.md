@@ -248,8 +248,11 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - A camera's frames come when they come, timed from the start; a `Movie` has a constant rate.
 - "Delete my data" deletes only the files named in `installer/app.iss` and what is left beside them, never a folder's
   content: somebody may have saved a picture there. A new file in `%APPDATA%\Glyph` goes on that list.
-- The setup replaces or removes a desktop shortcut only if it leads to the installed `glyph.exe`. Where another one has
-  the name, it stays and Glyph gets none.
+- The setup replaces or removes a shortcut, on the desktop or in the Start menu, only if it leads to the installed
+  `glyph.exe`. Where another one has the name, it stays and Glyph gets none there.
+- A folder of the app below `{app}` that has become a junction or a link is unlinked before an update or an uninstall
+  touches a file: the link goes, what it leads to stays, and where it can't be removed the setup stops. `build.ps1`
+  takes these folders from the stage. `{app}` itself, or a folder above it, may be a link.
 
 ## Steps
 

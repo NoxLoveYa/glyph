@@ -25,6 +25,9 @@ $data = "$root\data"
 $desktop = "$root\desktop"
 $link = "$desktop\$name.lnk"
 $url = "$desktop\$name.url"
+$menu = "$root\programs\$name.lnk"
+$licences = "$app\ffmpeg-licences"
+$outside = "$root\outside"
 if (Test-Path $entry) { throw "$name is installed already: remove it first." }
 New-Item -ItemType Directory $root, $desktop, "$root\programs", "$root\stage" | Out-Null
 
@@ -49,14 +52,14 @@ function Uninstall([string]$Arguments, [int]$Code = 0) {
     Check ($ended -eq $Code -and -not (Test-Path $app) -and -not (Test-Path $entry)) "removed $Arguments, exit $ended"
 }
 
-function New-Foreign {
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+function New-Foreign([string]$At = $link) {
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($At)
     $shortcut.TargetPath = "$env:SystemRoot\notepad.exe"
     $shortcut.Save()
 }
-function Get-Target {
-    if (-not (Test-Path $link)) { return '' }
-    (New-Object -ComObject Shell.Application).NameSpace($desktop).ParseName("$name.lnk").GetLink.Path
+function Get-Target([string]$At = $link) {
+    if (-not (Test-Path $At)) { return '' }
+    (New-Object -ComObject Shell.Application).NameSpace((Split-Path $At)).ParseName("$name.lnk").GetLink.Path
 }
 function Get-Bytes([string]$File) { if (Test-Path $File) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($File)) } }
 
@@ -72,6 +75,20 @@ function Get-Data([string[]]$Files) {
     ($Files | Sort-Object) -join ', '
 }
 
+# In place of the folder of the licences, a junction to somebody else's file of the same name.
+function New-Link {
+    # Not Remove-Item: on a link it deletes what the link leads to.
+    if (Test-Path $licences) { [IO.Directory]::Delete($licences, $true) }
+    New-Item -ItemType Directory -Force $outside | Out-Null
+    Set-Content "$outside\zlib.txt" "somebody else's"
+    New-Item -ItemType Junction $licences -Target $outside | Out-Null
+}
+
+Add-Type -Namespace Setup -Name Test -MemberDefinition @"
+[DllImport("kernel32", CharSet = CharSet.Unicode)]
+public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string file, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+"@
+
 $held = $null
 try {
     # ---- The same setup, under a test name and with test folders ----
@@ -85,6 +102,8 @@ try {
         Replace('{autoprograms}', "$root\programs").Replace('"window.iss"', "`"$PSScriptRoot\window.iss`"")
     [IO.File]::WriteAllText("$root\setup.iss", $iss, $utf8)
     Set-Content "$root\stage\glyph.exe" 'stands for the program'
+    New-Item -ItemType Directory "$root\stage\ffmpeg-licences" | Out-Null
+    Set-Content "$root\stage\ffmpeg-licences\zlib.txt" 'stands for a licence'
     & "$PSScriptRoot\build.ps1" -App "$root\app.iss" -Script "$root\setup.iss" -Stage "$root\stage" `
         -Icon "$PSScriptRoot\..\app\assets\icon.ico" -Out "$root\out" -Jobs $Jobs
     $setup = (Get-Item "$root\out\*.exe").FullName
@@ -126,6 +145,57 @@ try {
     Uninstall
     Check ((Get-Bytes $url) -ceq $theirs) 'also when Glyph is removed'
     Remove-Item $url -ErrorAction SilentlyContinue
+
+    Write-Host 'The Start menu'
+    New-Foreign $menu
+    $theirs = Get-Bytes $menu
+    Install ''
+    Check ((Get-Bytes $menu) -ceq $theirs) 'a first installation leaves a shortcut that leads elsewhere'
+    Uninstall
+    Check ((Get-Bytes $menu) -ceq $theirs) 'removing leaves it'
+    Remove-Item $menu -ErrorAction SilentlyContinue
+
+    Install ''
+    Check ((Get-Target $menu) -eq "$app\glyph.exe") 'installing makes the shortcut'
+    Install ''
+    Check ((Get-Target $menu) -eq "$app\glyph.exe") 'an update keeps it'
+    Uninstall
+    Check (-not (Test-Path $menu)) 'removing removes it'
+
+    Install ''
+    New-Foreign $menu
+    $theirs = Get-Bytes $menu
+    Install ''
+    Check ((Get-Bytes $menu) -ceq $theirs) 'one that took its place stays through an update'
+    Uninstall
+    Check ((Get-Bytes $menu) -ceq $theirs) 'and when Glyph is removed'
+    Remove-Item $menu -ErrorAction SilentlyContinue
+
+    Write-Host 'A folder of the app that is a link'
+    Install ''
+    New-Link
+    $theirs = Get-Bytes "$outside\zlib.txt"
+    Install ''
+    Check ((Get-Bytes "$outside\zlib.txt") -ceq $theirs) 'an update leaves what is behind it'
+    Check ((Test-Path "$licences\zlib.txt") -and -not ((Get-Item $licences).Attributes -band [IO.FileAttributes]::ReparsePoint)) `
+        'and makes the folder itself'
+    New-Link
+    Uninstall
+    Check ((Get-Bytes "$outside\zlib.txt") -ceq $theirs) 'removing leaves what is behind it'
+
+    Install ''
+    New-Link
+    # The link itself, not what it leads to, held so that nobody may delete it.
+    $held = [Setup.Test]::CreateFileW($licences, 1, 3, [IntPtr]::Zero, 3, 0x02200000, [IntPtr]::Zero)
+    if ($held.IsInvalid) { throw 'The link could not be held.' }
+    foreach ($arguments in '/TASKS=', '/REMOVE') {
+        $ended = Invoke-Setup "$arguments /LOG=`"$root\log.txt`""
+        Check ($ended -eq 1 -and (Get-Bytes "$outside\zlib.txt") -ceq $theirs -and (Test-Path $entry) -and
+            (Test-Path "$app\glyph.exe")) "a link that can't be removed stops $arguments, exit $ended"
+    }
+    $held.Close()
+    Uninstall
+    Check ((Get-Bytes "$outside\zlib.txt") -ceq $theirs) 'and once it is free, what is behind it still stays'
 
     Write-Host 'The data'
     $own = 'settings.json', 'looks.json', 'lock', 'settings.json.bak', 'settings.json.1.bak', 'looks.json.12.bak',
