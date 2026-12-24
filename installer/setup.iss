@@ -78,7 +78,7 @@ Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppId}"
-; Removed by the code below: Inno Setup would remove whatever has the name by then.
+; Removed by the code above: Inno Setup would remove whatever has the name by then.
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppId}"; Tasks: desktopicon; \
   Check: IsShortcutFree; Flags: uninsneveruninstall
 
