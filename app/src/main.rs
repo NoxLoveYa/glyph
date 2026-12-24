@@ -2,10 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError, RwLockWriteGuard},
+    time::Duration,
 };
 
+use engine::render::SUBMITTING;
 use slint::{CloseRequestResponse, ComponentHandle, GraphicsAPI, RenderingState, wgpu_30::WGPUConfiguration};
 
 use app::App;
@@ -29,6 +32,10 @@ const FILES: &[&str] = &[
     "m4v", "wmv", "mpg", "mpeg", "ts", "mts", "flv", "ogv", "3gp",
 ];
 
+thread_local! {
+    static RESIZING: RefCell<Option<RwLockWriteGuard<'static, ()>>> = const { RefCell::new(None) };
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !nuk::install_backend_with(|s| s.require_wgpu_30(WGPUConfiguration::default())) {
         return Err("Glyph needs a graphics card with DirectX 12 or Vulkan.".into());
@@ -39,6 +46,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let gpu = app.clone();
     window.window().set_rendering_notifier(move |state, api| {
+        if let RenderingState::BeforeRendering = state {
+            RESIZING.take();
+        }
         if let (RenderingState::RenderingSetup, GraphicsAPI::WGPU30 { device, queue, .. }) = (state, api) {
             gpu.gpu(device, queue);
         }
@@ -152,7 +162,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 studio.set_dragging(false);
                 to.open(path.clone());
             }
-            nuk::WindowEvent::Moved(_) | nuk::WindowEvent::Resized(_) => to.save_soon(),
+            nuk::WindowEvent::Moved(_) => to.save_soon(),
+            nuk::WindowEvent::Resized(_) => {
+                resizing();
+                to.save_soon();
+            }
             _ => {}
         }
     });
@@ -169,6 +183,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     window.run()?;
     Ok(())
+}
+
+/// Slint is about to give its surface another size: until it draws again nobody else hands work to the GPU.
+fn resizing() {
+    RESIZING.with_borrow_mut(|held| {
+        held.get_or_insert_with(|| SUBMITTING.write().unwrap_or_else(PoisonError::into_inner));
+    });
+    // A covered window is not drawn.
+    slint::Timer::single_shot(Duration::from_millis(50), || drop(RESIZING.take()));
 }
 
 /// The timeline, the camera, and saving what moves.
