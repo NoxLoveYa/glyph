@@ -1,0 +1,126 @@
+import { Button, FocusMode, ListRow, ListView, Search, Soft, Tokens, Words } from "@nuk/nuk.slint";
+import { Dial } from "parts.slint";
+import { Studio } from "state.slint";
+
+// For the names of the fonts that come with the app.
+import "../../engine/fonts/JetBrainsMono.ttf";
+import "../../engine/fonts/IBMPlexMono-Regular.ttf";
+import "../../engine/fonts/SpaceMono-Regular.ttf";
+import "../../engine/fonts/VT323-Regular.ttf";
+import "../../engine/fonts/PressStart2P-Regular.ttf";
+
+// All fonts, each written in itself. The arrows try them on the drawing.
+export component Fonts inherits VerticalLayout {
+    spacing: 12px;
+
+    HorizontalLayout {
+        spacing: Tokens.gap;
+
+        FocusScope {
+            horizontal-stretch: 1;
+            height: 40px;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            // The field would keep them.
+            capture-key-pressed(event) => {
+                if ((event.text == Key.DownArrow || event.text == "\n") && list.count > 1) {
+                    if (Studio.font-row < 0) { Studio.pick-font(1); }
+                    FocusMode.keyboard = true;
+                    list.focus();
+                    return accept;
+                }
+                return reject;
+            }
+
+            search := Search {
+                width: parent.width;
+                hint: "Search fonts";
+                text <=> Studio.font-search;
+                edited => {
+                    Studio.search-fonts();
+                    list.content-y = 0px;
+                }
+            }
+        }
+
+        Button {
+            text: "Open file";
+            tip: "Use a font file: TTF, OTF, TTC or OTC";
+            clicked => { Studio.pick-font-file(); }
+        }
+    }
+
+    Rectangle {
+        vertical-stretch: 1;
+
+        FocusScope {
+            // The fill of a row reaches a little out, so its name stands on the edge of the others.
+            x: -6px;
+            width: parent.width + 6px + 16px;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) { search.focus(); return accept; }
+                return reject;
+            }
+
+            list := ListView {
+                property <length> room: self.visible-height;
+                property <bool> placed;
+                // The chosen font is in view once there is a view.
+                changed room => {
+                    if (!self.placed && self.room > 0px && Studio.font-row >= 0) {
+                        self.placed = true;
+                        self.reveal(Studio.font-row);
+                    }
+                }
+
+                name: "Fonts";
+                count: Studio.fonts.length;
+                row-height: 38px;
+                current: Studio.font-row;
+                heading(i) => { return Studio.fonts[i].heading; }
+                picked(i) => { Studio.pick-font(i); }
+
+                for row[i] in Studio.fonts: ListRow {
+                    index: i;
+                    look: list.look;
+                    name: row.name;
+                    heading: row.heading;
+                    tip: !row.heading && label.preferred-width > label.width + 0.5px ? row.name : "";
+
+                    label := Words {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: 34px;
+                        text: row.name;
+                        font-family: row.family != "" ? row.family : Tokens.font;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+
+        if Studio.fonts.length == 0: Soft {
+            y: 24px;
+            height: 24px;
+            width: 100%;
+            horizontal-alignment: center;
+            text: "No font has this name";
+            accessible-live-region: AccessibleLiveness.polite;
+        }
+    }
+
+    Dial {
+        label: "Line height";
+        tip: "The space between the lines";
+        minimum: 0.6;
+        maximum: 1.6;
+        step: 0.05;
+        value <=> Studio.line-height;
+        text: round(self.value * 100) + "%";
+        edited => { Studio.edited(); }
+        reset => { Studio.line-height = 1; }
+    }
+}

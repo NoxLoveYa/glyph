@@ -1,0 +1,64 @@
+import { Card, Empty, H3, PageScreen, Tokens } from "@nuk/nuk.slint";
+import { Studio } from "state.slint";
+
+// Before the first picture.
+export component StartScreen inherits PageScreen {
+    property <int> called: -1;
+    property <int> count: Studio.recents.length;
+    // Five beside each other, or as many as there are.
+    property <int> columns: max(1, min(5, root.count));
+    property <length> grid-width: root.columns * (Tokens.card-width + Tokens.gap-card) - Tokens.gap-card;
+    property <length> step: Tokens.card-height + 32px + 12px;
+    property <length> recent-height: root.count == 0 ? 0px : 44px + ceil(root.count / 5) * root.step;
+
+    Rectangle {
+        Rectangle {
+            width: 100%;
+            height: empty.preferred-height + root.recent-height + (root.count == 0 ? 0px : 40px);
+            // In the middle of the window, not of what is under the bar.
+            y: max(0px, (parent.height - self.height - Tokens.bar) / 2);
+
+            empty := Empty {
+                y: 0px;
+                width: parent.width;
+                height: self.preferred-height;
+                padding-top: 0px;
+                padding-bottom: 0px;
+                title: Studio.opening != "" ? "Opening " + Studio.opening : "Open a picture";
+                text: "It is drawn with characters. You can also drop a file here, or paste a picture.";
+                main: "Open";
+                other: "Paste";
+                main-clicked => { Studio.pick-file(); }
+                other-clicked => { Studio.paste(); }
+            }
+
+            if root.count > 0: Rectangle {
+                y: empty.height + 40px;
+                width: root.grid-width;
+                height: root.recent-height;
+
+                H3 {
+                    y: 0px;
+                    height: 24px;
+                    x: 0px;
+                    text: "Opened lately";
+                }
+
+                for tile[i] in Studio.recents: Card {
+                    x: mod(i, 5) * (Tokens.card-width + Tokens.gap-card);
+                    y: 36px + floor(i / 5) * root.step;
+                    width: Tokens.card-width;
+                    accessible-role: button;
+                    index: i;
+                    count: root.count;
+                    columns: 5;
+                    called <=> root.called;
+                    tab-stop: i == 0;
+                    picture: tile.picture;
+                    text: tile.name;
+                    clicked => { Studio.open-recent(i); }
+                }
+            }
+        }
+    }
+}

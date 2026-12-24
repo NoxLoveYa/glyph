@@ -1,344 +1,165 @@
 import {
-    Button, ButtonKind, Chips, ColourField, Dock, Empty, Field, Ground, Head, MenuButton, PageScreen, Segments, SettingRow,
-    Side, SideGroup, SliderRow, StageScreen, Switch, ToggleChips, Tokens, Words
+    Button, Icons, Segments, Shell, StageScreen, ToggleChips, Tokens
 } from "@nuk/nuk.slint";
+import { Adjust } from "adjust.slint";
+import { Fonts } from "fonts.slint";
+import { Looks } from "looks.slint";
+import { Dial, Glyphs, Tool } from "parts.slint";
 import { Stage } from "stage.slint";
 import { Studio } from "state.slint";
 
-component ColourRow inherits HorizontalLayout {
-    in property <string> title;
-    in property <color> colour;
-    callback edited(color);
-
-    height: field.height + 10px;
-    padding-top: 5px;
-    padding-bottom: 5px;
-    spacing: 14px;
-
-    Words {
-        horizontal-stretch: 1;
-        text: root.title;
-        font-weight: Tokens.weight-strong;
-    }
-
-    field := ColourField {
-        width: 96px;
-        name: root.title;
-        most: 1;
-        colours: [root.colour];
-        swatch-name(i) => { root.title }
-        edited(i, colour) => { root.edited(colour); }
-    }
-}
-
-// A line of the dock: what it is about, then its controls.
-component DockRow inherits HorizontalLayout {
-    in property <string> title;
-
-    height: 40px;
-    spacing: Tokens.gap;
-    cross-axis-alignment: center;
-
-    Words {
-        width: 88px;
-        text: root.title;
-        font-weight: Tokens.weight-strong;
-    }
-
-    @children
-}
-
-export component EmptyScreen inherits PageScreen {
-    Rectangle {
-        // As far below the middle as the bar is high, so it stands in the middle of the window.
-        Empty {
-            y: (parent.height - self.height - Tokens.bar) / 2;
-            width: parent.width;
-            height: self.preferred-height;
-            padding-top: 0px;
-            padding-bottom: 0px;
-            title: Studio.opening != "" ? "Opening " + Studio.opening : "Open a picture";
-            text: "It is drawn with characters, in any font you like. You can also drop a file on the window.";
-            main: "Open";
-            main-clicked => { Studio.pick-file(); }
-        }
-    }
-}
-
+// The drawing as large as it gets, one line of controls about seeing it below, and at the right how it is drawn.
 export component StudioScreen inherits StageScreen {
-    pure function signed(v: float) -> string { v > 0 ? "+" + v : v }
+    property <length> top: 4px;
+    property <length> bottom: Tokens.low ? 14px : 20px;
+    property <length> strip: 40px;
+    property <length> gap: Tokens.low ? 10px : 14px;
+    // Under the bar.
+    property <length> room: root.height - Tokens.bar;
+    property <length> side-x: Tokens.window-width - Tokens.gutter - Tokens.side;
+    property <length> below-tabs: root.top + 40px + 14px;
 
     side: true;
-    entered => { style.focus-chosen(); }
+    entered => {
+        stage.focus();
+        // There is no dock for a message to stand on.
+        Shell.docked = false;
+    }
 
-    Stage {
+    stage := Stage {
         x: root.stage-left;
-        y: root.stage-top + 12px;
+        y: root.top;
         width: root.stage-width;
-        height: root.stage-height - 12px - Tokens.dock-pad;
+        height: root.room - self.y - root.gap - root.strip - root.bottom;
     }
 
-    VerticalLayout {
-        alignment: start;
+    HorizontalLayout {
+        x: root.stage-left;
+        y: root.room - root.bottom - root.strip;
+        width: root.stage-width;
+        height: root.strip;
+        spacing: Tokens.gap;
+        cross-axis-alignment: center;
 
-        Head {
-            title: Studio.name;
-            sub: Studio.opening != "" ? "Opening " + Studio.opening : Studio.line;
-
-            Button {
-                text: "Open";
-                clicked => { Studio.pick-file(); }
+        Dial {
+            horizontal-stretch: 1;
+            label: "Detail";
+            tip: "Characters in a line: more show more of the picture";
+            label-width: 46px;
+            minimum: 40;
+            maximum: 400;
+            step: 1;
+            value <=> Studio.columns;
+            text: round(self.value);
+            edited => {
+                Studio.columns-chosen = true;
+                Studio.edited();
             }
-
-            Button {
-                text: "Copy text";
-                clicked => { Studio.copy-text(); }
-            }
-
-            Button {
-                text: Studio.exporting ? "Exporting" : "Export";
-                kind: ButtonKind.main;
-                enabled: !Studio.exporting;
-                clicked => { Studio.export-picture(); }
-            }
-        }
-    }
-
-    Side {
-        SideGroup {
-            title: "Font";
-
-            SettingRow {
-                title: "Family";
-
-                MenuButton {
-                    max-width: 170px;
-                    text: Studio.font;
-                    kind: ButtonKind.plain;
-                    small: true;
-                    align-right: true;
-                    rows: Studio.fonts;
-                    start: Studio.font-row;
-                    picked(i) => { Studio.pick-font(i); }
-                }
-            }
-
-            SliderRow {
-                label: "Line height";
-                minimum: 0.6;
-                maximum: 1.6;
-                step: 0.05;
-                value <=> Studio.line-height;
-                text: round(self.value * 100) + "%";
-                edited => { Studio.edited(); }
-            }
-
-            HorizontalLayout {
-                alignment: start;
-                padding-top: 6px;
-
-                Button {
-                    text: "Open a font file";
-                    small: true;
-                    clicked => { Studio.pick-font-file(); }
-                }
+            reset => {
+                Studio.columns-chosen = false;
+                Studio.edited();
             }
         }
 
-        SideGroup {
-            title: "Picture";
+        Rectangle { width: Tokens.narrow ? 4px : 16px; }
 
-            SliderRow {
-                label: "Exposure";
-                minimum: -3;
-                maximum: 3;
-                step: 0.1;
-                both: true;
-                value <=> Studio.exposure;
-                text: root.signed(round(self.value * 10) / 10);
-                edited => { Studio.edited(); }
-            }
-
-            SliderRow {
-                label: "Contrast";
-                minimum: -1;
-                maximum: 1;
-                both: true;
-                value <=> Studio.contrast;
-                text: root.signed(round(self.value * 100));
-                edited => { Studio.edited(); }
-            }
-
-            SliderRow {
-                label: "Gamma";
-                minimum: 0.4;
-                maximum: 1.6;
-                both: true;
-                value <=> Studio.gamma;
-                text: round(self.value * 100) / 100;
-                edited => { Studio.edited(); }
-            }
-
-            SettingRow {
-                title: "Invert";
-
-                Switch {
-                    name: "Invert";
-                    checked: Studio.invert;
-                    toggled(on) => {
-                        Studio.invert = on;
-                        Studio.edited();
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                alignment: start;
-                padding-top: 6px;
-
-                Button {
-                    text: "Reset";
-                    small: true;
-                    enabled: Studio.exposure != 0 || Studio.contrast != 0 || Studio.gamma != 1 || Studio.invert;
-                    clicked => {
-                        Studio.exposure = 0;
-                        Studio.contrast = 0;
-                        Studio.gamma = 1;
-                        Studio.invert = false;
-                        Studio.edited();
-                    }
-                }
+        ToggleChips {
+            name: "Compare";
+            choices: [{ text: "Original", tip: "Or hold Space" }];
+            on-now: [Studio.original || Studio.peek];
+            toggled => {
+                Studio.original = !Studio.original;
+                Studio.edited();
             }
         }
 
-        SideGroup {
-            title: "Colour";
-
-            SettingRow {
-                title: "Ink";
-
-                Segments {
-                    name: "Ink";
-                    low: true;
-                    choices: [{ text: "Picture" }, { text: "One colour" }];
-                    current: Studio.one-colour ? 1 : 0;
-                    picked(i) => {
-                        Studio.one-colour = i == 1;
-                        Studio.edited();
-                    }
-                }
+        Segments {
+            name: "View";
+            low: true;
+            choices: [{ text: "Fit" }, { text: "Close up", tip: "Or turn the wheel over the drawing" }];
+            current: Studio.close-up ? 1 : 0;
+            picked(i) => {
+                Studio.close-up = i == 1;
+                Studio.edited();
             }
+        }
 
-            if Studio.one-colour: ColourRow {
-                title: "Ink colour";
-                colour: Studio.ink;
-                edited(colour) => {
-                    Studio.ink = colour;
-                    Studio.edited();
-                }
-            }
-
-            ColourRow {
-                title: "Background";
-                colour: Studio.ground;
-                edited(colour) => {
-                    Studio.ground = colour;
-                    Studio.edited();
-                }
-            }
+        Tool {
+            icon: Glyphs.full;
+            tip: "Full screen (F11)";
+            clicked => { Studio.set-full(true); }
         }
     }
 
-    Dock {
-        sheet: true;
+    Segments {
+        x: root.side-x;
+        y: root.top;
+        width: Tokens.side;
+        name: "Settings";
+        choices: [{ text: "Looks" }, { text: "Font" }, { text: "Adjust" }];
+        current: Studio.tab;
+        picked(i) => { Studio.tab = i; }
+    }
 
-        VerticalLayout {
-            alignment: space-between;
+    if Studio.tab == 0: Looks {
+        x: root.side-x;
+        y: root.below-tabs - 6px;
+        width: Tokens.side;
+        height: root.room - self.y - root.bottom - 4px;
+    }
 
-            DockRow {
-                title: "Style";
+    if Studio.tab == 1: Fonts {
+        x: root.side-x;
+        y: root.below-tabs;
+        width: Tokens.side;
+        height: root.room - self.y - root.bottom - 2px;
+    }
 
-                style := Segments {
-                    name: "Style";
-                    choices: [{ text: "Shape" }, { text: "Shading" }, { text: "Edges" }];
-                    current: Studio.style;
-                    picked(i) => {
-                        Studio.style = i;
-                        Studio.edited();
-                    }
-                }
+    if Studio.tab == 2: Adjust {
+        y: root.below-tabs;
+        height: root.room - self.y - root.bottom;
+    }
+}
 
-                Rectangle { horizontal-stretch: 1; }
+// Only the drawing. The way out shows when the pointer moves.
+export component FullScreen inherits StageScreen {
+    property <bool> awake: true;
 
-                ToggleChips {
-                    name: "Compare";
-                    on: Ground.sheet;
-                    choices: [{ text: "Original" }];
-                    on-now: [Studio.original];
-                    toggled => {
-                        Studio.original = !Studio.original;
-                        Studio.edited();
-                    }
-                }
+    entered => {
+        stage.focus();
+        Shell.docked = false;
+    }
 
-                Rectangle { width: 8px; }
-
-                Segments {
-                    name: "View";
-                    choices: [{ text: "Fit" }, { text: "Close up" }];
-                    current: Studio.close-up ? 1 : 0;
-                    picked(i) => {
-                        Studio.close-up = i == 1;
-                        Studio.edited();
-                    }
-                }
-            }
-
-            DockRow {
-                title: "Characters";
-
-                Chips {
-                    horizontal-stretch: 0;
-                    name: "Characters";
-                    on: Ground.sheet;
-                    choices: [
-                        { text: "Letters and signs" }, { text: "Classic" }, { text: "Minimal" }, { text: "Digits" },
-                        { text: "Binary" }, { text: "Custom" }
-                    ];
-                    current: Studio.characters;
-                    picked(i) => {
-                        Studio.characters = i;
-                        Studio.edited();
-                    }
-                }
-
-                if Studio.characters == 5: Field {
-                    horizontal-stretch: 1;
-                    padding-left: 8px;
-                    name: "Your characters";
-                    hint: "Type the characters to use";
-                    text <=> Studio.own;
-                    edited => { Studio.edited(); }
-                    init => { self.focus(); }
-                }
-
-                if Studio.characters != 5: Rectangle { horizontal-stretch: 1; }
-            }
-
-            SliderRow {
-                height: 40px;
-                label: "Across";
-                label-width: 88px - 6px;
-                minimum: 40;
-                maximum: 400;
-                step: 1;
-                value <=> Studio.columns;
-                text: round(self.value);
-                edited => {
-                    Studio.columns-chosen = true;
-                    Studio.edited();
-                }
-            }
+    stage := Stage {
+        x: 0px;
+        y: -Tokens.bar;
+        width: Tokens.window-width;
+        height: Tokens.window-height;
+        border-radius: 0px;
+        still: !root.awake;
+        stirred => {
+            root.awake = true;
+            rest.running = false;
+            rest.running = true;
         }
+    }
+
+    rest := Timer {
+        interval: 2.5s;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.awake = false;
+        }
+    }
+
+    out := Button {
+        x: Tokens.window-width - self.width - 20px;
+        y: (root.awake || self.hover || self.ring ? 20px : -80px) - Tokens.bar;
+        width: self.preferred-width;
+        text: "Leave full screen (Esc)";
+        icon: Icons.close;
+        clicked => { Studio.set-full(false); }
+        animate y { duration: Tokens.dur; easing: ease-out; }
     }
 }

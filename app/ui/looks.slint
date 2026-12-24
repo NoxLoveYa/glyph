@@ -1,0 +1,100 @@
+import { Button, Card, Icons, MenuButton, Label, ScrollArea, Tokens } from "@nuk/nuk.slint";
+import { Studio } from "state.slint";
+
+// The current picture in every look: a click takes it over.
+export component Looks inherits Rectangle {
+    property <int> called: -1;
+    property <length> card: (root.width - Tokens.gap-card) / 2;
+    property <length> picture: 88px;
+    property <length> step: root.picture + 32px + 10px;
+    property <int> pixels-wide: floor(root.card / 1phx + 0.5);
+    property <int> pixels-high: floor(root.picture / 1phx + 0.5);
+
+    init => { Studio.cards-sized(root.pixels-wide, root.pixels-high); }
+    changed pixels-wide => { Studio.cards-sized(root.pixels-wide, root.pixels-high); }
+    changed pixels-high => { Studio.cards-sized(root.pixels-wide, root.pixels-high); }
+
+    area := ScrollArea {
+        // Room for the ring of a card at the left, and for the bar in the gutter.
+        x: -6px;
+        y: 0px;
+        width: root.width + 6px + 16px;
+        height: root.height - 32px - 12px;
+
+        Rectangle {
+            x: 6px;
+            y: 0px;
+            width: root.width;
+            height: ceil(Studio.looks.length / 2) * root.step + 6px;
+            accessible-role: radio-group;
+            accessible-label: "Looks";
+
+            for look[i] in Studio.looks: Rectangle {
+                x: mod(i, 2) * (root.card + Tokens.gap-card);
+                y: 6px + floor(i / 2) * root.step;
+                width: root.card;
+                height: root.picture + 32px;
+
+                Card {
+                    index: i;
+                    count: Studio.looks.length;
+                    columns: 2;
+                    called <=> root.called;
+                    tab-stop: i == max(0, Studio.look-in-use);
+                    picture-height: root.picture;
+                    picture: look.picture;
+                    text: look.name;
+                    // Keeps the name off the button.
+                    note: look.own ? "\u{2003}\u{2003}" : "";
+                    chosen: i == Studio.look-in-use;
+                    clicked => { Studio.apply-look(i); }
+                    arrived => { area.reveal(parent.y - 6px, root.step); }
+                    other-key(event) => {
+                        if (look.own && event.text == Key.Delete) { Studio.delete-look(i); return accept; }
+                        if (look.own && event.text == Key.F2) { Studio.ask-name(i, look.name); return accept; }
+                        return reject;
+                    }
+                }
+
+                if look.own: MenuButton {
+                    x: parent.width - self.width;
+                    y: root.picture + 3px;
+                    width: 32px;
+                    icon: Icons.dots;
+                    tip: "More for " + look.name;
+                    small: true;
+                    align-right: true;
+                    rows: [
+                        { text: "Rename", icon: Icons.edit, keys: "F2" },
+                        { text: "Delete", icon: Icons.trash, keys: "Del" }
+                    ];
+                    picked(row) => {
+                        if (row == 0) { Studio.ask-name(i, look.name); } else { Studio.delete-look(i); }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        y: root.height - 32px;
+        height: 32px;
+        spacing: Tokens.gap;
+
+        Button {
+            horizontal-stretch: 1;
+            text: "Surprise me";
+            small: true;
+            clicked => { Studio.surprise(); }
+        }
+
+        Button {
+            horizontal-stretch: 1;
+            text: "Save look";
+            small: true;
+            enabled: Studio.look-in-use < 0;
+            tip: self.enabled ? "" : "This look is on its card already";
+            clicked => { Studio.ask-name(-1, ""); }
+        }
+    }
+}

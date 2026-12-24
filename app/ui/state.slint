@@ -1,4 +1,19 @@
-import { MenuRow } from "@nuk/nuk.slint";
+// A card with a picture and a name: a look, or a picture opened before.
+export struct Tile {
+    name: string,
+    picture: image,
+    // Saved by the user, so it can get another name and go.
+    own: bool,
+    // The file, of a picture.
+    path: string,
+}
+
+export struct FontRow {
+    name: string,
+    // What to write the name in; "": the font of the window.
+    family: string,
+    heading: bool,
+}
 
 // What the studio shows and what the controls are set to. Rust reads the settings in `edited`.
 export global Studio {
@@ -6,6 +21,8 @@ export global Studio {
     // The file, and "160 by 45 characters".
     in property <string> name;
     in property <string> line;
+    // The file menu and the start screen show them, newest first.
+    in property <[Tile]> recents;
     // The name of the file that is being read.
     in property <string> opening;
     in property <bool> exporting;
@@ -18,6 +35,19 @@ export global Studio {
     in-out property <float> centre-y: 0.5;
     in-out property <bool> close-up;
     in-out property <bool> original;
+    // The same as long as a key is held.
+    in-out property <bool> peek;
+    // The drawing has the whole screen.
+    in property <bool> full;
+    // A file is held over the window.
+    in property <bool> dragging;
+    in-out property <bool> keys-open;
+    // The dialog for the name of a look: a new one (-1), or that of a card.
+    in-out property <bool> naming;
+    in-out property <int> named: -1;
+    in-out property <string> new-name;
+    // 0 Looks, 1 Font, 2 Adjust.
+    in-out property <int> tab;
     // In pixels of the screen.
     in-out property <int> stage-width;
     in-out property <int> stage-height;
@@ -31,9 +61,16 @@ export global Studio {
     in-out property <int> characters;
     in-out property <string> own;
     in property <string> font;
-    in property <[MenuRow]> fonts;
+    // Those that fit the search.
+    in property <[FontRow]> fonts;
+    in-out property <string> font-search;
     // The chosen row, or -1.
     in property <int> font-row: -1;
+    in property <[Tile]> looks;
+    // The one that is as everything is set now, or -1.
+    in property <int> look-in-use: -1;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
     in-out property <float> line-height: 1;
     in-out property <float> exposure;
     in-out property <float> contrast;
@@ -43,7 +80,28 @@ export global Studio {
     in-out property <color> ink: #f6f3ee;
     in-out property <color> ground: #0c0b0a;
 
+    // Something changed: draw it. During a drag it comes many times.
     callback edited();
+    // The change is complete, one step to undo. Changes of the same control right after each other are one step.
+    callback settled(string);
+    // Whether this slider was pressed a moment ago too.
+    callback twice(string) -> bool;
+    callback undo();
+    callback redo();
+    callback set-full(bool);
+    // 0 to the left, 1 to the right, 2 left and right swapped.
+    callback turn(int);
+    callback apply-look(int);
+    callback surprise();
+    // Saves a new look with this name, or gives it to the card `named`.
+    callback name-look(string);
+    callback delete-look(int);
+    // The size of the pictures on the cards of the looks, in pixels.
+    callback cards-sized(int, int);
+    callback open-recent(int);
+    callback paste();
+    callback copy-picture();
+    callback search-fonts();
     // Nearer or further by a step, around this pixel of the stage.
     callback zoom(int, float, float);
     callback pick-file();
@@ -51,6 +109,15 @@ export global Studio {
     callback export-picture();
     callback pick-font(int);
     callback pick-font-file();
-    callback say(string);
-    callback fail(string);
+
+    public function change(control: string) {
+        self.edited();
+        self.settled(control);
+    }
+    // Opens the dialog for a name.
+    public function ask-name(card: int, name: string) {
+        self.named = card;
+        self.new-name = name;
+        self.naming = true;
+    }
 }

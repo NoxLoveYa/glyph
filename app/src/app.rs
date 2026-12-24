@@ -1,28 +1,50 @@
 //! Between the window and the worker: what the controls say becomes a `View`, and what comes back is shown.
 
 use std::{
+    cell::OnceCell,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{Sender, channel},
     },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use engine::{
+    Error, Frame,
     grid::Grid,
     look::{Font, Ink, Look, Style},
     media::read_picture,
 };
-use slint::{Color, ComponentHandle, Global, Image, ModelRc, SharedString, VecModel, wgpu_30::wgpu};
+use slint::{
+    Color, ComponentHandle, Global, Image, LogicalSize, Model, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel,
+    SharedPixelBuffer, SharedString, VecModel, wgpu_30::wgpu, winit_030::WinitWindowAccessor,
+};
 
 use crate::{
-    MainWindow, MenuRow, Studio,
-    worker::{self, Command, Event, MOST, Shown, View},
+    FontRow, Frame as WindowFrame, MainWindow, MenuRow, Studio, Tile,
+    looks::{self, SETS},
+    settings::{History, Settings, Turn},
+    store::{self, Left, Named, Place, Trouble},
+    worker::{self, Command, Event, MOST, Shown, View, smaller},
 };
 
 /// Pixels across for a character that is easy to read, and the most there is any use for.
 const CLOSE_UP: u32 = 10;
 const CLOSEST: u32 = 48;
+/// Fonts that come with the app; `Fonts::names` has them first.
+const BUNDLED: usize = 5;
+const MOST_RECENT: usize = 10;
+/// The longest side of the picture on the card of a recent file.
+const RECENT_SIDE: u32 = 400;
+const TWICE: Duration = Duration::from_millis(400);
+const SETTINGS: &str = "settings.json";
+const LOOKS: &str = "looks.json";
+
+thread_local! {
+    /// Not in `App`, which other threads pass on.
+    static KIT: OnceCell<nuk::Kit> = const { OnceCell::new() };
+}
 
 /// Lives on the window's thread; the others only pass it on, back to that thread.
 pub struct App {
@@ -32,12 +54,30 @@ pub struct App {
 }
 
 struct State {
+    /// Where things are remembered, if anywhere.
+    folder: Option<PathBuf>,
+    /// The settings in it are those of the start: `history` has the present ones.
+    left: Left,
+    /// The settings can't be read, so they must not be written.
+    shut: bool,
+    save_due: bool,
+    history: History,
+    /// The user's own come first.
+    looks: Vec<Named>,
+    /// The size of their cards in pixels.
+    card: (u32, u32),
     font: Font,
     /// The last one that could be drawn with.
     good_font: Font,
+    turn: Turn,
     names: Vec<String>,
-    /// Files opened so far: only the last one may still be shown.
+    /// The font of each row of the list; a heading has none.
+    font_rows: Vec<Option<Font>>,
+    /// The slider pressed last.
+    pressed: Option<(SharedString, Instant)>,
+    /// Pictures opened so far: only the last one may still be shown.
     opened: u64,
+    /// Has no folder if it was pasted.
     file: PathBuf,
     /// Pixels across for a character, or as many as fit.
     cell: Option<u32>,
@@ -53,20 +93,36 @@ struct State {
 }
 
 impl App {
-    pub fn new(window: &MainWindow) -> Arc<Self> {
+    pub fn new(window: &MainWindow, kit: &nuk::Kit) -> Arc<Self> {
+        let _ = KIT.with(|slot| slot.set(kit.clone()));
         let (events, received) = channel::<Event>();
         let commands = worker::start(move |event| {
             // Fails only when the window is gone.
             let _ = events.send(event);
         });
-        let font = Look::default().font;
+        let folder = store::folder();
+        let mut shut = false;
+        let left: Left = read(folder.as_deref(), SETTINGS, "settings").unwrap_or_else(|| {
+            shut = true;
+            Left::default()
+        });
+        let own: Vec<Named> = read(folder.as_deref(), LOOKS, "looks").unwrap_or_default();
         let app = Arc::new(Self {
             window: window.as_weak(),
             commands,
             state: Mutex::new(State {
-                good_font: font.clone(),
-                font,
+                folder,
+                shut,
+                save_due: false,
+                history: History::new(left.settings.clone()),
+                looks: own.into_iter().chain(looks::built_in()).collect(),
+                card: (0, 0),
+                font: left.settings.look.font.clone(),
+                good_font: Look::default().font,
+                turn: Turn::default(),
                 names: Vec::new(),
+                font_rows: Vec::new(),
+                pressed: None,
                 opened: 0,
                 file: PathBuf::new(),
                 cell: None,
@@ -76,6 +132,7 @@ impl App {
                 grid: None,
                 fitting_cell: 1,
                 failed: None,
+                left,
             }),
         });
         let to = app.clone();
@@ -87,7 +144,13 @@ impl App {
                 }
             }
         });
-        app.name_font();
+        let settings = app.state().left.settings.clone();
+        app.write(&settings);
+        app.list_fonts();
+        app.list_looks();
+        app.settled("");
+        app.list_recents(Vec::new());
+        app.read_recents();
         app
     }
 
@@ -95,33 +158,74 @@ impl App {
         self.send(Command::Gpu(device.clone(), queue.clone()));
     }
 
+    // The picture.
+
     pub fn open(self: &Arc<Self>, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let shown = name(&path);
+        self.read(&shown, move || read_picture(&path, MOST).map(|frame| (path, frame)));
+    }
+
+    pub fn open_recent(self: &Arc<Self>, i: usize) {
+        self.with(|studio| {
+            if let Some(tile) = studio.get_recents().row_data(i) {
+                self.open(tile.path.as_str().into());
+            }
+        });
+    }
+
+    /// A picture on the clipboard, or a file that was copied.
+    pub fn paste(self: &Arc<Self>) {
+        self.read("the pasted picture", || {
+            let nothing = |e: arboard::Error| Error {
+                message: "There is no picture to paste. Copy a picture or its file first.",
+                detail: e.to_string(),
+            };
+            let mut clipboard = arboard::Clipboard::new().map_err(nothing)?;
+            if let Some(path) = clipboard.get().file_list().ok().and_then(|files| files.into_iter().next()) {
+                return read_picture(&path, MOST).map(|frame| (path, frame));
+            }
+            let picture = clipboard.get_image().map_err(nothing)?;
+            let mut rgba = picture.bytes.into_owned();
+            // Some apps leave the fourth byte empty.
+            if rgba.chunks_exact(4).all(|pixel| pixel[3] == 0) {
+                rgba.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+            }
+            let frame = Frame { width: picture.width as u32, height: picture.height as u32, rgba };
+            Ok(("Pasted picture".into(), smaller(&frame, MOST).into_owned()))
+        });
+    }
+
+    fn read(self: &Arc<Self>, shown: &str, read: impl FnOnce() -> Result<(PathBuf, Frame), Error> + Send + 'static) {
         let ticket = {
             let mut state = self.state();
             state.opened += 1;
             state.opened
         };
-        self.with(|studio| studio.set_opening(name(&path)));
+        self.with(|studio| studio.set_opening(shown.into()));
         let app = self.clone();
         std::thread::spawn(move || {
-            let read = read_picture(&path, MOST);
+            let read = read().map(|(path, frame)| {
+                let small = smaller(&frame, RECENT_SIDE).into_owned();
+                (path, frame, small)
+            });
             let _ = slint::invoke_from_event_loop(move || {
                 if app.state().opened != ticket {
                     return;
                 }
                 app.with(|studio| studio.set_opening(SharedString::new()));
                 match read {
-                    Ok(frame) => {
+                    Ok((path, frame, small)) => {
                         app.send(Command::Picture(frame));
-                        app.show_file(path);
+                        app.show_picture(path, small);
                     }
-                    Err(e) => app.fail(&e),
+                    Err(e) => fail(&e),
                 }
             });
         });
     }
 
-    fn show_file(&self, path: PathBuf) {
+    fn show_picture(&self, path: PathBuf, small: Frame) {
         self.with(|studio| {
             studio.set_name(name(&path));
             studio.set_original(false);
@@ -132,15 +236,48 @@ impl App {
         });
         {
             let mut state = self.state();
-            state.file = path;
+            state.choose_columns = true;
+            state.turn = Turn::default();
+            state.history.forget_turns();
+            if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+                state.left.folder = Some(folder.into());
+                state.left.recent.retain(|other| *other != path);
+                state.left.recent.insert(0, path.clone());
+                state.left.recent.truncate(MOST_RECENT);
+            }
+            state.file = path.clone();
+        }
+        if path.is_absolute() {
+            let mut tiles = self.recents();
+            tiles.retain(|tile| Path::new(&tile.path) != path);
+            tiles.insert(0, Tile { picture: picture(&small), ..recent(&path) });
+            tiles.truncate(MOST_RECENT);
+            self.list_recents(tiles);
+        }
+        self.changed();
+        self.edited();
+    }
+
+    pub fn turn(&self, how: i32) {
+        {
+            let mut state = self.state();
+            state.turn = match how {
+                0 => state.turn.quarter(false),
+                1 => state.turn.quarter(true),
+                _ => Turn { flipped: !state.turn.flipped, ..state.turn },
+            };
             state.choose_columns = true;
         }
         self.edited();
+        self.settled("");
     }
+
+    // The settings.
 
     /// Something in the window changed: draws it, if there is a picture and a stage for it.
     pub fn edited(&self) {
         self.with(|studio| {
+            self.mark_look(studio);
             let stage = (studio.get_stage_width().max(0) as u32, studio.get_stage_height().max(0) as u32);
             if !studio.get_open() || stage.0 == 0 || stage.1 == 0 {
                 return;
@@ -152,18 +289,482 @@ impl App {
                     (true, None) => Some((state.fitting_cell * 2).clamp(CLOSE_UP, CLOSEST)),
                     (true, cell) => cell,
                 };
-                state.choose_columns |= state.stage != stage;
+                // The full screen shows the same drawing, only larger.
+                state.choose_columns |= state.stage != stage && !studio.get_full();
                 state.stage = stage;
+                let mut look = look(studio, state.font.clone());
+                look.columns = studio.get_columns().round() as u32;
                 View {
                     choose_columns: state.choose_columns && state.cell.is_none() && !studio.get_columns_chosen(),
-                    look: look(studio, state.font.clone()),
+                    look,
                     stage,
                     cell: state.cell,
-                    original: studio.get_original(),
+                    original: studio.get_original() || studio.get_peek(),
+                    turn: state.turn,
                 }
             };
             self.send(Command::View(view));
         });
+    }
+
+    /// A change is complete: from here it can be undone.
+    pub fn settled(&self, control: &str) {
+        self.with(|studio| {
+            let mut state = self.state();
+            let now = Settings { look: look(studio, state.font.clone()), turn: state.turn };
+            state.history.step(now, control, Instant::now());
+        });
+        self.changed();
+    }
+
+    /// Something that is remembered changed.
+    fn changed(&self) {
+        self.with(|studio| {
+            let (undo, redo) = self.state().history.can();
+            studio.set_can_undo(undo);
+            studio.set_can_redo(redo);
+            self.mark_look(studio);
+        });
+        self.save_soon();
+    }
+
+    pub fn undo(&self) {
+        let before = self.state().history.undo().cloned();
+        self.go_to(before);
+    }
+
+    pub fn redo(&self) {
+        let after = self.state().history.redo().cloned();
+        self.go_to(after);
+    }
+
+    fn go_to(&self, settings: Option<Settings>) {
+        if let Some(settings) = settings {
+            self.write(&settings);
+            self.changed();
+        }
+    }
+
+    /// Sets every control.
+    fn write(&self, Settings { look, turn }: &Settings) {
+        self.with(|studio| {
+            {
+                let mut state = self.state();
+                state.font = look.font.clone();
+                state.turn = *turn;
+                state.choose_columns = true;
+            }
+            studio.set_columns_chosen(look.columns != 0);
+            if look.columns != 0 {
+                studio.set_columns(look.columns as f32);
+            }
+            studio.set_style(match look.style {
+                Style::Shape => 0,
+                Style::Shading => 1,
+                Style::Edges => 2,
+            });
+            let set = SETS.iter().position(|set| *set == look.characters);
+            studio.set_characters(set.unwrap_or(SETS.len()) as i32);
+            if set.is_none() {
+                studio.set_own(look.characters.as_str().into());
+            }
+            studio.set_line_height(look.line_height);
+            studio.set_exposure(look.exposure);
+            studio.set_contrast(look.contrast);
+            studio.set_gamma(look.gamma);
+            studio.set_invert(look.invert);
+            studio.set_one_colour(look.ink != Ink::Picture);
+            let colour = |[r, g, b]: [u8; 3]| Color::from_rgb_u8(r, g, b);
+            if let Ink::One(ink) = look.ink {
+                studio.set_ink(colour(ink));
+            }
+            studio.set_ground(colour(look.ground));
+        });
+        self.mark_font();
+        self.edited();
+    }
+
+    /// Whether this slider was pressed a moment ago too.
+    pub fn twice(&self, slider: SharedString) -> bool {
+        let mut state = self.state();
+        let twice = state.pressed.take().is_some_and(|(last, at)| last == slider && at.elapsed() < TWICE);
+        if !twice {
+            state.pressed = Some((slider, Instant::now()));
+        }
+        twice
+    }
+
+    // The looks.
+
+    pub fn apply_look(&self, i: usize) {
+        let look = self.state().looks.get(i).map(|named| named.look.clone());
+        if let Some(look) = look {
+            self.take(look);
+        }
+    }
+
+    pub fn surprise(&self) {
+        let look = looks::surprise(&self.state().history.now().look);
+        self.take(look);
+    }
+
+    fn take(&self, look: Look) {
+        self.with(|studio| studio.set_original(false));
+        let turn = self.state().turn;
+        self.write(&Settings { look, turn });
+        self.settled("");
+    }
+
+    /// Saves everything that is set now as a look, or gives the look on card `i` this name.
+    pub fn name_look(&self, i: usize, name: &str) {
+        let name = name.trim().to_owned();
+        let named = self.state().looks.get(i).map(|named| named.id);
+        if let Some(id) = named {
+            self.change_looks(|own| own.iter_mut().filter(|own| own.id == id).for_each(|own| own.name = name.clone()));
+        } else {
+            // Another window of Glyph may save one too, so it is no simple count.
+            let id = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |now| now.as_micros() as u64);
+            let look = self.state().history.now().look.clone();
+            self.change_looks(|own| own.insert(0, Named { id, name, look }));
+        }
+    }
+
+    pub fn delete_look(self: &Arc<Self>, i: usize) {
+        let Some(gone) = self.state().looks.get(i).filter(|look| look.id != 0).cloned() else { return };
+        if self.change_looks(|own| own.retain(|own| own.id != gone.id)) {
+            let app = self.clone();
+            let text = format!("Deleted {}", gone.name);
+            kit(|kit| {
+                kit.toast_undo(&text, move || {
+                    app.change_looks(|own| own.insert(i.min(own.len()), gone));
+                });
+            });
+        }
+    }
+
+    /// Changes what the file has now, which another window of Glyph may have written.
+    fn change_looks(&self, change: impl FnOnce(&mut Vec<Named>)) -> bool {
+        let (path, mut own) = {
+            let state = self.state();
+            let own: Vec<Named> = state.looks.iter().filter(|look| look.id != 0).cloned().collect();
+            (state.folder.as_ref().map(|folder| folder.join(LOOKS)), own)
+        };
+        if let Some(path) = path {
+            match store::load(&path) {
+                // Deleted by hand while Glyph runs: what is on the cards is all there is.
+                Ok(None) | Err(Trouble::Broken(_)) => {}
+                Ok(Some(now)) => own = now,
+                Err(Trouble::Shut(e)) => return not_saved(&e),
+            }
+            change(&mut own);
+            if let Err(e) = store::save(&path, &own) {
+                return not_saved(&e);
+            }
+        } else {
+            change(&mut own);
+        }
+        self.state().looks = own.into_iter().chain(looks::built_in()).collect();
+        self.list_looks();
+        true
+    }
+
+    /// Writes the cards. Those that were there keep their pictures.
+    fn list_looks(&self) {
+        self.with(|studio| {
+            let state = self.state();
+            let before: Vec<Tile> = studio.get_looks().iter().collect();
+            let tiles: Vec<Tile> = state
+                .looks
+                .iter()
+                .map(|named| {
+                    let key = format!("{:?}", named.look);
+                    let picture = before.iter().find(|tile| tile.path == key).map(|tile| tile.picture.clone());
+                    Tile {
+                        name: named.name.as_str().into(),
+                        picture: picture.unwrap_or_default(),
+                        own: named.id != 0,
+                        path: key.into(),
+                    }
+                })
+                .collect();
+            studio.set_looks(ModelRc::new(VecModel::from(tiles)));
+        });
+        self.with(|studio| self.mark_look(studio));
+        self.draw_cards();
+    }
+
+    fn mark_look(&self, studio: &Studio) {
+        let state = self.state();
+        let now = look(studio, state.font.clone());
+        studio.set_look_in_use(row(state.looks.iter().position(|named| named.look == now)));
+    }
+
+    pub fn cards_sized(&self, width: i32, height: i32) {
+        self.state().card = (width.max(1) as u32, height.max(1) as u32);
+        self.draw_cards();
+    }
+
+    fn draw_cards(&self) {
+        let state = self.state();
+        if state.card.0 > 0 {
+            self.send(Command::Cards(state.looks.iter().map(|named| named.look.clone()).collect(), state.card));
+        }
+    }
+
+    // The fonts.
+
+    pub fn pick_font(&self, i: usize) {
+        {
+            let mut state = self.state();
+            let Some(Some(font)) = state.font_rows.get(i).cloned() else { return };
+            state.font = font;
+        }
+        self.font_changed();
+    }
+
+    pub fn open_font(&self, path: PathBuf) {
+        {
+            let mut state = self.state();
+            state.font = Font::File(path.clone());
+            if !state.left.font_files.contains(&path) {
+                state.left.font_files.insert(0, path);
+            }
+        }
+        // It may not have the name that is searched for.
+        self.with(|studio| studio.set_font_search(SharedString::new()));
+        self.list_fonts();
+        self.font_changed();
+    }
+
+    fn font_changed(&self) {
+        self.mark_font();
+        self.edited();
+        self.settled("Font");
+    }
+
+    /// The fonts that fit the search.
+    pub fn list_fonts(&self) {
+        self.with(|studio| {
+            let mut state = self.state();
+            let search = studio.get_font_search().trim().to_lowercase();
+            let (bundled, installed) = state.names.split_at(BUNDLED.min(state.names.len()));
+            let named = |names: &[String]| names.iter().cloned().map(Font::Named).collect();
+            let files = state.left.font_files.iter().cloned().map(Font::File).collect();
+            let groups: [(&str, Vec<Font>); 3] =
+                [("With Glyph", named(bundled)), ("Opened files", files), ("On this PC", named(installed))];
+            let (mut rows, mut fonts) = (Vec::new(), Vec::new());
+            for (heading, mut group) in groups {
+                group.retain(|font| font_name(font).to_lowercase().contains(&search));
+                if group.is_empty() {
+                    continue;
+                }
+                rows.push(FontRow { name: heading.into(), heading: true, ..Default::default() });
+                fonts.push(None);
+                for font in group {
+                    let family = if let Font::Named(name) = &font { name.as_str().into() } else { SharedString::new() };
+                    rows.push(FontRow { name: font_name(&font), family, heading: false });
+                    fonts.push(Some(font));
+                }
+            }
+            state.font_rows = fonts;
+            studio.set_fonts(ModelRc::new(VecModel::from(rows)));
+        });
+        self.mark_font();
+    }
+
+    fn mark_font(&self) {
+        self.with(|studio| {
+            let state = self.state();
+            studio.set_font(font_name(&state.font));
+            studio.set_font_row(row(state.font_rows.iter().position(|font| font.as_ref() == Some(&state.font))));
+        });
+    }
+
+    // Out of the app.
+
+    pub fn copy_text(&self) {
+        self.when_open(Command::CopyText);
+    }
+
+    pub fn copy_picture(&self) {
+        self.when_open(Command::CopyPicture);
+    }
+
+    fn when_open(&self, command: Command) {
+        self.with(|studio| {
+            if studio.get_open() {
+                self.send(command);
+            }
+        });
+    }
+
+    /// The name to propose for the exported file, if there is something to export now.
+    pub fn export_name(&self) -> Option<(PathBuf, String)> {
+        let window = self.window.upgrade()?;
+        let studio = Studio::get(&window);
+        let state = self.state();
+        let stem = state.file.file_stem()?.to_string_lossy().into_owned();
+        let folder = state.file.parent().filter(|folder| !folder.as_os_str().is_empty()).map(Path::to_path_buf);
+        (studio.get_open() && !studio.get_exporting())
+            .then(|| (folder.or(state.left.folder.clone()).unwrap_or_default(), format!("{stem} glyph.png")))
+    }
+
+    pub fn export(&self, path: PathBuf) {
+        self.with(|studio| studio.set_exporting(true));
+        self.send(Command::Export(path));
+    }
+
+    // What is remembered.
+
+    /// Where the last picture was opened, if it is still there.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.state().left.folder.clone().filter(|folder| folder.is_dir())
+    }
+
+    /// Shows the pictures opened before that are still there.
+    fn read_recents(self: &Arc<Self>) {
+        let app = self.clone();
+        let recents = self.state().left.recent.clone();
+        std::thread::spawn(move || {
+            let there: Vec<PathBuf> = recents.into_iter().filter(|path| path.is_file()).collect();
+            let (to, paths) = (app.clone(), there.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                let mut tiles = to.recents();
+                // One may have been opened by now.
+                let new = |path: &&PathBuf| !tiles.iter().any(|tile| Path::new(&tile.path) == path.as_path());
+                let more: Vec<Tile> = paths.iter().filter(new).map(|path| recent(path)).collect();
+                tiles.extend(more);
+                tiles.truncate(MOST_RECENT);
+                to.list_recents(tiles);
+            });
+            for path in there {
+                let Ok(frame) = read_picture(&path, RECENT_SIDE) else { continue };
+                let to = app.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let mut tiles = to.recents();
+                    if let Some(tile) = tiles.iter_mut().find(|tile| Path::new(&tile.path) == path) {
+                        tile.picture = picture(&frame);
+                        to.list_recents(tiles);
+                    }
+                });
+            }
+        });
+    }
+
+    fn recents(&self) -> Vec<Tile> {
+        self.window.upgrade().map_or(Vec::new(), |window| Studio::get(&window).get_recents().iter().collect())
+    }
+
+    fn list_recents(&self, tiles: Vec<Tile>) {
+        let Some(window) = self.window.upgrade() else { return };
+        let row = |text: &str, keys: &str| MenuRow { text: text.into(), keys: keys.into(), ..Default::default() };
+        let mut rows = vec![row("Open", "Ctrl+O"), row("Paste", "Ctrl+V")];
+        if !tiles.is_empty() {
+            rows.push(MenuRow { text: "Opened lately".into(), heading: true, ..Default::default() });
+            rows.extend(tiles.iter().map(|tile| MenuRow {
+                text: tile.name.clone(),
+                picture: tile.picture.clone(),
+                ..Default::default()
+            }));
+        }
+        window.set_file_rows(ModelRc::new(VecModel::from(rows)));
+        let studio = Studio::get(&window);
+        // The cards keep the focus when only a picture came.
+        match studio.get_recents().as_any().downcast_ref::<VecModel<Tile>>() {
+            Some(model) if model.row_count() == tiles.len() => {
+                for (i, tile) in tiles.into_iter().enumerate() {
+                    if model.row_data(i).as_ref() != Some(&tile) {
+                        model.set_row_data(i, tile);
+                    }
+                }
+            }
+            _ => studio.set_recents(ModelRc::new(VecModel::from(tiles))),
+        }
+    }
+
+    /// Not on every step of a slider or of a window that is moved.
+    pub fn save_soon(&self) {
+        if std::mem::replace(&mut self.state().save_due, true) {
+            return;
+        }
+        let window = self.window.clone();
+        slint::Timer::single_shot(Duration::from_secs(1), move || {
+            if let Some(window) = window.upgrade() {
+                window.invoke_save();
+            }
+        });
+    }
+
+    pub fn save(&self) {
+        let Some(window) = self.window.upgrade() else { return };
+        let mut state = self.state();
+        state.save_due = false;
+        let Some(path) = state.folder.as_ref().map(|folder| folder.join(SETTINGS)).filter(|_| !state.shut) else {
+            return;
+        };
+        let full = Studio::get(&window).get_full();
+        let window = window.window();
+        if !window.is_minimized() && !full {
+            let (at, size) = (window.position(), window.size().to_logical(window.scale_factor()));
+            let before = state.left.window;
+            state.left.window = Some(match (window.is_maximized(), before) {
+                (true, Some(before)) => Place { maximised: true, ..before },
+                (maximised, _) => Place { x: at.x, y: at.y, width: size.width, height: size.height, maximised },
+            });
+        }
+        state.left.settings = state.history.now().clone();
+        if let Err(e) = store::save(&path, &state.left) {
+            // Said once: it would come again with every change.
+            state.shut = true;
+            drop(state);
+            not_saved(&e);
+        }
+    }
+
+    /// Puts the window where it was, or as near as the screens of today allow.
+    pub fn place_window(&self) {
+        let (Some(place), Some(window)) = (self.state().left.window, self.window.upgrade()) else { return };
+        window.window().set_size(LogicalSize::new(place.width.max(900.0), place.height.max(600.0)));
+        window.window().set_position(PhysicalPosition::new(place.x, place.y));
+        if place.maximised {
+            window.window().set_maximized(true);
+            return;
+        }
+        let shown = async move {
+            let Ok(os) = window.window().winit_window().await else { return };
+            let screens: Vec<Room> = os
+                .available_monitors()
+                .map(|m| (m.position().x, m.position().y, m.size().width as i32, m.size().height as i32))
+                .collect();
+            let (at, size) = (window.window().position(), window.window().size());
+            let now = (at.x, at.y, size.width as i32, size.height as i32);
+            let (x, y, width, height) = on_screen(now, &screens);
+            if (x, y, width, height) != now {
+                window.window().set_size(PhysicalSize::new(width as u32, height as u32));
+                window.window().set_position(PhysicalPosition::new(x, y));
+            }
+        };
+        slint::spawn_local(shown).expect("the window's thread");
+    }
+
+    // The window.
+
+    pub fn set_full(&self, full: bool) {
+        let Some(window) = self.window.upgrade() else { return };
+        let studio = Studio::get(&window);
+        if studio.get_full() == full || !studio.get_open() {
+            return;
+        }
+        studio.set_full(full);
+        // The kit draws a line and grips at the edges of every window that is not maximised.
+        let frame = WindowFrame::get(&window);
+        if full {
+            window.window().set_fullscreen(true);
+            frame.set_custom(false);
+        } else {
+            frame.set_custom(cfg!(windows));
+            window.window().set_fullscreen(false);
+        }
     }
 
     /// Nearer or further, with what is at this pixel of the stage staying there.
@@ -205,108 +806,68 @@ impl App {
         });
     }
 
-    pub fn pick_font(&self, i: usize) {
-        {
-            let mut state = self.state();
-            // The first row is the heading, and there is another one after the bundled fonts.
-            let row = i - 1 - usize::from(i > BUNDLED);
-            let Some(name) = state.names.get(row).cloned() else { return };
-            state.font = Font::Named(name);
-        }
-        self.font_changed();
-    }
-
-    pub fn open_font(&self, path: PathBuf) {
-        self.state().font = Font::File(path);
-        self.font_changed();
-    }
-
-    fn font_changed(&self) {
-        self.name_font();
-        self.edited();
-    }
-
-    /// Writes the name of the font, and the menu with it ticked.
-    fn name_font(&self) {
-        self.with(|studio| {
-            let state = self.state();
-            let chosen = match &state.font {
-                Font::Named(name) => name.into(),
-                Font::File(path) => name(path),
-            };
-            let heading = |text: &str| MenuRow { text: text.into(), heading: true, ..Default::default() };
-            let mut rows: Vec<MenuRow> = state
-                .names
-                .iter()
-                .map(|name| MenuRow {
-                    checked: state.font == Font::Named(name.clone()),
-                    text: name.into(),
-                    ..Default::default()
-                })
-                .collect();
-            if rows.len() > BUNDLED {
-                rows.insert(BUNDLED, heading("On this PC"));
-            }
-            rows.insert(0, heading("With Glyph"));
-            studio.set_font_row(rows.iter().position(|row| row.checked).map_or(-1, |i| i as i32));
-            studio.set_font(chosen);
-            studio.set_fonts(ModelRc::new(VecModel::from(rows)));
-        });
-    }
-
-    pub fn copy(&self) {
-        self.with(|studio| {
-            if studio.get_open() {
-                self.send(Command::Copy);
-            }
-        });
-    }
-
-    /// The name to propose for the exported file, if there is something to export now.
-    pub fn export_name(&self) -> Option<(PathBuf, String)> {
-        let window = self.window.upgrade()?;
-        let studio = Studio::get(&window);
-        let file = self.state().file.clone();
-        let stem = file.file_stem()?.to_string_lossy().into_owned();
-        (studio.get_open() && !studio.get_exporting())
-            .then(|| (file.parent().map(Path::to_path_buf).unwrap_or_default(), format!("{stem} glyph.png")))
-    }
-
-    pub fn export(&self, path: PathBuf) {
-        self.with(|studio| studio.set_exporting(true));
-        self.send(Command::Export(path));
-    }
-
-    fn event(&self, event: Event) {
+    fn event(self: &Arc<Self>, event: Event) {
         match event {
             Event::Fonts(names) => {
                 self.state().names = names;
-                self.name_font();
+                self.list_fonts();
             }
             Event::Shown(shown) => self.show(shown),
-            Event::NotShown(e) => {
-                let back = {
-                    let mut state = self.state();
-                    if state.failed.replace(e.message) != Some(e.message) || state.font != state.good_font {
-                        self.fail(&e);
-                    }
-                    let back = state.font != state.good_font;
-                    state.font = state.good_font.clone();
-                    back
+            Event::Card(look, texture) => {
+                let Ok(drawn) = Image::try_from(texture) else { return };
+                let tiles: Vec<usize> = {
+                    let state = self.state();
+                    (0..state.looks.len()).filter(|i| state.looks[*i].look == look).collect()
                 };
-                if back {
-                    self.font_changed();
-                }
+                self.with(|studio| {
+                    let cards = studio.get_looks();
+                    for i in tiles {
+                        if let Some(tile) = cards.row_data(i) {
+                            cards.set_row_data(i, Tile { picture: drawn.clone(), ..tile });
+                        }
+                    }
+                });
             }
-            Event::Copied(Ok(())) => self.with(|studio| studio.invoke_say("Copied the text".into())),
-            Event::Copied(Err(e)) => self.fail(&e),
+            Event::NotShown(e) => self.not_shown(&e),
+            Event::Copied(what, Ok(())) => kit(|kit| kit.toast(&format!("Copied the {what}"))),
+            Event::Copied(_, Err(e)) => fail(&e),
             Event::Exported(path, written) => {
                 self.with(|studio| studio.set_exporting(false));
                 match written {
-                    Ok(()) => self.with(|studio| studio.invoke_say(format!("Saved {}", name(&path)).into())),
-                    Err(e) => self.fail(&e),
+                    Ok(()) => kit(|kit| {
+                        kit.toast_with(&format!("Saved {}", name(&path)), "Show in folder", move || {
+                            show_in_folder(&path);
+                        });
+                    }),
+                    Err(e) => fail(&e),
                 }
             }
+        }
+    }
+
+    fn not_shown(&self, e: &Error) {
+        let back = {
+            let mut state = self.state();
+            let (font, good) = (state.font.clone(), state.good_font.clone());
+            if font == good {
+                if state.failed.replace(e.message) != Some(e.message) {
+                    fail(e);
+                }
+                false
+            } else {
+                eprintln!("{e} ({})", e.detail);
+                let text = format!("Glyph can't draw with {}. It uses {} instead.", font_name(&font), font_name(&good));
+                kit(|kit| kit.error(&text));
+                state.left.font_files.retain(|path| Font::File(path.clone()) != font);
+                state.font = good.clone();
+                state.history.amend(|now| now.look.font = good);
+                true
+            }
+        };
+        if back {
+            self.list_fonts();
+            self.edited();
+            self.changed();
         }
     }
 
@@ -335,11 +896,6 @@ impl App {
         });
     }
 
-    fn fail(&self, error: &engine::Error) {
-        eprintln!("{error} ({})", error.detail);
-        self.with(|studio| studio.invoke_fail(error.message.into()));
-    }
-
     fn with(&self, f: impl FnOnce(&Studio)) {
         if let Some(window) = self.window.upgrade() {
             f(&Studio::get(&window));
@@ -356,35 +912,115 @@ impl App {
     }
 }
 
-/// Fonts that come with the app; `Fonts::names` has them first.
-const BUNDLED: usize = 5;
+/// A place on the screens: x, y, width and height in pixels.
+type Room = (i32, i32, i32, i32);
+
+/// The window moved, and shrunk if it must be, so that all of it is on the screen that has most of it.
+fn on_screen(window: Room, screens: &[Room]) -> Room {
+    let shared = |a: i32, a_size: i32, b: i32, b_size: i32| ((a + a_size).min(b + b_size) - a.max(b)).max(0);
+    let on =
+        |s: &&Room| i64::from(shared(window.0, window.2, s.0, s.2)) * i64::from(shared(window.1, window.3, s.1, s.3));
+    // The first of those that have the same: the main screen comes first.
+    let Some(screen) = screens.iter().rev().max_by_key(on) else { return window };
+    let (width, height) = (window.2.min(screen.2), window.3.min(screen.3));
+    let x = window.0.clamp(screen.0, screen.0 + screen.2 - width);
+    let y = window.1.clamp(screen.1, screen.1 + screen.3 - height);
+    (x, y, width, height)
+}
+
+/// What a file has, or the defaults; nothing if it must be left alone. Says what is wrong with it.
+fn read<T: serde::de::DeserializeOwned + Default>(folder: Option<&Path>, file: &str, what: &str) -> Option<T> {
+    let Some(folder) = folder else { return Some(T::default()) };
+    match store::load(&folder.join(file)) {
+        Ok(value) => Some(value.unwrap_or_default()),
+        Err(Trouble::Broken(aside)) => {
+            let text = format!("Glyph couldn't read your {what}. They are kept in {}.", name(&aside));
+            kit(|kit| kit.error_with(&text, "Show in folder", move || show_in_folder(&aside)));
+            Some(T::default())
+        }
+        Err(Trouble::Shut(e)) => {
+            eprintln!("{file}: {e}");
+            kit(|kit| kit.error(&format!("Glyph can't open your {what}. Changes to them are not kept.")));
+            None
+        }
+    }
+}
+
+fn not_saved(e: &std::io::Error) -> bool {
+    eprintln!("not saved: {e}");
+    kit(|kit| kit.error("Glyph couldn't save this. Check the free space on your disk."));
+    false
+}
+
+fn kit(f: impl FnOnce(&nuk::Kit)) {
+    KIT.with(|slot| {
+        if let Some(kit) = slot.get() {
+            f(kit);
+        }
+    });
+}
+
+fn fail(error: &Error) {
+    eprintln!("{error} ({})", error.detail);
+    kit(|kit| kit.error(error.message));
+}
+
+fn show_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer has quotes of its own.
+        let select = format!("/select,\"{}\"", path.display());
+        if let Err(e) = std::process::Command::new("explorer").raw_arg(select).spawn() {
+            eprintln!("explorer: {e}");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
+fn row(i: Option<usize>) -> i32 {
+    i.map_or(-1, |i| i as i32)
+}
 
 fn name(path: &Path) -> SharedString {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().as_ref().into()
 }
 
+fn font_name(font: &Font) -> SharedString {
+    match font {
+        Font::Named(name) => name.into(),
+        Font::File(path) => name(path),
+    }
+}
+
+fn recent(path: &Path) -> Tile {
+    Tile { name: name(path), path: path.to_string_lossy().as_ref().into(), ..Default::default() }
+}
+
+fn picture(frame: &Frame) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&frame.rgba, frame.width, frame.height))
+}
+
+/// With 0 columns if they were not chosen by hand.
 fn look(studio: &Studio, font: Font) -> Look {
     let rgb = |colour: Color| [colour.red(), colour.green(), colour.blue()];
     let own = studio.get_own();
-    let characters = match studio.get_characters() {
-        1 => " .:-=+*#%@",
-        2 => " .-+#",
-        3 => " 0123456789",
-        4 => " 01",
+    let characters = match SETS.get(studio.get_characters().max(0) as usize) {
+        Some(set) => set,
         // Nothing typed yet is no error.
-        5 if !own.trim().is_empty() => own.as_str(),
-        _ => "",
+        None if own.trim().is_empty() => SETS[0],
+        None => own.as_str(),
     };
-    let all = Look::default().characters;
     Look {
-        columns: studio.get_columns().round() as u32,
+        columns: if studio.get_columns_chosen() { studio.get_columns().round() as u32 } else { 0 },
         style: match studio.get_style() {
             0 => Style::Shape,
             1 => Style::Shading,
             _ => Style::Edges,
         },
         font,
-        characters: if characters.is_empty() { all } else { characters.into() },
+        characters: characters.into(),
         line_height: studio.get_line_height(),
         exposure: studio.get_exposure(),
         contrast: studio.get_contrast(),
@@ -392,5 +1028,18 @@ fn look(studio: &Studio, font: Font) -> Look {
         invert: studio.get_invert(),
         ink: if studio.get_one_colour() { Ink::One(rgb(studio.get_ink())) } else { Ink::Picture },
         ground: rgb(studio.get_ground()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_from_a_screen_that_is_gone_comes_back() {
+        let screens = [(0, 0, 1920, 1080), (1920, 0, 2560, 1440)];
+        assert_eq!(on_screen((2000, 100, 1100, 700), &screens), (2000, 100, 1100, 700));
+        assert_eq!(on_screen((-3000, 100, 1100, 700), &screens), (0, 100, 1100, 700));
+        assert_eq!(on_screen((1500, 900, 3000, 700), &screens[..1]), (0, 380, 1920, 700));
     }
 }

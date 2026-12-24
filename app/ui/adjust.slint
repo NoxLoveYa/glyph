@@ -1,0 +1,191 @@
+import {
+    Button, ButtonKind, Field, MenuButton, Segments, SettingRow, Side, SideGroup, Switch, TipCard, Tokens
+} from "@nuk/nuk.slint";
+import { ColourRow, Dial, Glyphs, Name, Tool } from "parts.slint";
+import { Studio } from "state.slint";
+
+// Everything about the drawing that is neither its font nor how many characters it has.
+export component Adjust inherits Side {
+    pure function signed(v: float) -> string { v > 0 ? "+" + v : v }
+
+    SideGroup {
+        title: "Characters";
+
+        HorizontalLayout {
+            height: 44px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            Segments {
+                name: "Style";
+                choices: [
+                    { text: "Shape", tip: "Characters follow the forms in the picture" },
+                    { text: "Shading", tip: "Fuller characters where it is lighter" },
+                    { text: "Edges", tip: "Shading, with lines along the edges" }
+                ];
+                current: Studio.style;
+                picked(i) => {
+                    Studio.style = i;
+                    Studio.change("");
+                }
+            }
+        }
+
+        HorizontalLayout {
+            property <[string]> sets: ["Letters and signs", "Classic", "Minimal", "Digits", "Zeros and ones", "Your own"];
+            height: 40px;
+            spacing: 14px;
+            cross-axis-alignment: center;
+
+            Name {
+                horizontal-stretch: 1;
+                height: 32px;
+                text: "Drawn with";
+            }
+
+            MenuButton {
+                text: parent.sets[Studio.characters];
+                kind: ButtonKind.plain;
+                small: true;
+                align-right: true;
+                start: Studio.characters;
+                rows: [
+                    { text: parent.sets[0], checked: Studio.characters == 0 },
+                    { text: parent.sets[1], sub: ". : - = + * # % @", checked: Studio.characters == 1 },
+                    { text: parent.sets[2], sub: ". - + #", checked: Studio.characters == 2 },
+                    { text: parent.sets[3], sub: "0 to 9", checked: Studio.characters == 3 },
+                    { text: parent.sets[4], checked: Studio.characters == 4 },
+                    { text: parent.sets[5], sub: "Type the characters to use", checked: Studio.characters == 5 }
+                ];
+                picked(i) => {
+                    Studio.characters = i;
+                    Studio.change("");
+                }
+            }
+        }
+
+        if Studio.characters == 5: VerticalLayout {
+            padding-top: 6px;
+
+            Field {
+                name: "Your characters";
+                hint: "Type the characters to use";
+                text <=> Studio.own;
+                edited => { Studio.change("Your own"); }
+                init => { self.focus(); }
+            }
+        }
+    }
+
+    SideGroup {
+        title: "Picture";
+
+        Dial {
+            label: "Brightness";
+            minimum: -3;
+            maximum: 3;
+            step: 0.1;
+            both: true;
+            value <=> Studio.exposure;
+            text: root.signed(round(self.value * 10) / 10);
+            edited => { Studio.edited(); }
+            reset => { Studio.exposure = 0; }
+        }
+
+        Dial {
+            label: "Contrast";
+            minimum: -1;
+            maximum: 1;
+            both: true;
+            value <=> Studio.contrast;
+            text: root.signed(round(self.value * 100));
+            edited => { Studio.edited(); }
+            reset => { Studio.contrast = 0; }
+        }
+
+        Dial {
+            label: "Midtones";
+            tip: "Lightens or darkens the middle, not black and white (gamma)";
+            minimum: 0.4;
+            maximum: 1.6;
+            both: true;
+            value <=> Studio.gamma;
+            text: root.signed(round((self.value - 1) * 100));
+            edited => { Studio.edited(); }
+            reset => { Studio.gamma = 1; }
+        }
+
+        HorizontalLayout {
+            height: 36px;
+            spacing: 14px;
+            cross-axis-alignment: center;
+
+            Name {
+                horizontal-stretch: 1;
+                height: 36px;
+                text: "Swap light and dark";
+                tip: "For dark characters on a light background";
+            }
+
+            Switch {
+                name: "Swap light and dark";
+                checked: Studio.invert;
+                toggled(on) => {
+                    Studio.invert = on;
+                    Studio.change("");
+                }
+            }
+        }
+
+        SettingRow {
+            title: "Turn";
+
+            // The last icon, not its fill, stands on the edge of the others.
+            HorizontalLayout {
+                padding-right: -7px;
+                cross-axis-alignment: center;
+
+                Tool { icon: Glyphs.turn-left; tip: "Turn left"; clicked => { Studio.turn(0); } }
+                Tool { icon: Glyphs.turn-right; tip: "Turn right"; clicked => { Studio.turn(1); } }
+                Tool { icon: Glyphs.flip; tip: "Flip left and right"; clicked => { Studio.turn(2); } }
+            }
+        }
+    }
+
+    SideGroup {
+        title: "Colour";
+
+        SettingRow {
+            title: "Ink";
+
+            Segments {
+                name: "Ink";
+                low: true;
+                choices: [{ text: "Picture" }, { text: "One colour" }];
+                current: Studio.one-colour ? 1 : 0;
+                picked(i) => {
+                    Studio.one-colour = i == 1;
+                    Studio.change("");
+                }
+            }
+        }
+
+        if Studio.one-colour: ColourRow {
+            title: "Ink colour";
+            colour: Studio.ink;
+            edited(colour) => {
+                Studio.ink = colour;
+                Studio.change("Ink colour");
+            }
+        }
+
+        ColourRow {
+            title: "Background";
+            colour: Studio.ground;
+            edited(colour) => {
+                Studio.ground = colour;
+                Studio.change("Background");
+            }
+        }
+    }
+}

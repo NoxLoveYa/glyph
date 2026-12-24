@@ -1,0 +1,82 @@
+import { Dialog, Field, Ground, KeyCap, Label, Tokens, Words } from "@nuk/nuk.slint";
+import { Studio } from "state.slint";
+
+export component NameDialog inherits Dialog {
+    open: Studio.naming;
+    own-focus: true;
+    title: Studio.named < 0 ? "Save look" : "Rename look";
+    text: Studio.named < 0 ? "Everything but the picture is kept, to use on any other." : "";
+    main: Studio.named < 0 ? "Save look" : "Rename";
+    main-enabled: Studio.new-name != "";
+    accepted => {
+        Studio.naming = false;
+        Studio.name-look(Studio.new-name);
+    }
+    cancelled => { Studio.naming = false; }
+
+    VerticalLayout {
+        padding-top: 16px;
+
+        Field {
+            name: "Name";
+            hint: "Name";
+            text <=> Studio.new-name;
+            tall: true;
+            first: true;
+            on: Ground.pop;
+        }
+    }
+}
+
+struct KeyRow {
+    keys: [string],
+    does: string,
+}
+
+export component KeySheet inherits Dialog {
+    open: Studio.keys-open;
+    wide: true;
+    title: "Keys and mouse";
+    main: "Close";
+    cancel: "";
+    accepted => { Studio.keys-open = false; }
+    cancelled => { Studio.keys-open = false; }
+
+    VerticalLayout {
+        padding-top: 14px;
+
+        for row in [
+            { keys: ["Ctrl", "O"], does: "Open a picture" },
+            { keys: ["Ctrl", "V"], does: "Paste a picture or a copied file" },
+            { keys: ["Ctrl", "S"], does: "Export as a PNG picture" },
+            { keys: ["Ctrl", "C"], does: "Copy as text" },
+            { keys: ["Ctrl", "Shift", "C"], does: "Copy as a picture" },
+            { keys: ["Ctrl", "Z"], does: "Undo" },
+            { keys: ["Ctrl", "Y"], does: "Redo" },
+            { keys: ["Space"], does: "Show the original while held" },
+            { keys: ["F11"], does: "Full screen; Esc leaves it" },
+            { keys: ["Wheel"], does: "Closer or further, where the pointer is" },
+            { keys: ["Double click"], does: "Set a slider back" },
+            { keys: ["F1"], does: "This list" },
+        ]: HorizontalLayout {
+            height: 32px;
+            spacing: 14px;
+            cross-axis-alignment: center;
+
+            Words {
+                horizontal-stretch: 1;
+                text: row.does;
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                horizontal-stretch: 0;
+
+                for key in row.keys: KeyCap {
+                    text: key;
+                    on: Ground.pop;
+                }
+            }
+        }
+    }
+}
