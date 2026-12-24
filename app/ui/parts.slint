@@ -49,13 +49,17 @@ export component Dial inherits HorizontalLayout {
     in property <length> label-width: 80px;
     callback edited();
     callback reset();
+    // For a value that can be worked out rather than chosen: the reset is no edit, and says all there is to say.
+    in property <bool> own-reset;
 
     property <bool> again;
     property <float> pressed-at;
 
     function back() {
         root.reset();
-        root.edited();
+        if (!root.own-reset) {
+            root.edited();
+        }
         Studio.settled(root.label);
     }
 

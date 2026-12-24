@@ -26,7 +26,7 @@ pub struct Moving {
     lens: Option<Lens>,
     lenses: Vec<Lens>,
     job: Option<Arc<Job>>,
-    /// The window closes when the job is done.
+    /// The window closes when the job is done, and the still that is being written.
     closing: bool,
 }
 
@@ -450,7 +450,30 @@ impl App {
 
     // Closing.
 
-    /// Whether the window may close now; else it asks.
+    /// A still is written, or could not be: a window that waited for it closes, or stays to say why.
+    pub(super) fn exported(&self, path: PathBuf, written: Result<(), Error>) {
+        self.with(|studio| studio.set_exporting(false));
+        let close = {
+            let mut state = self.state();
+            if written.is_err() {
+                state.moving.closing = false;
+            }
+            state.moving.job.is_none() && std::mem::take(&mut state.moving.closing)
+        };
+        match written {
+            Ok(()) if close => self.close_window(),
+            Ok(()) => kit(|kit| {
+                kit.toast_with(&format!("Saved {}", name(&path)), "Show in folder", move || show_in_folder(&path));
+            }),
+            Err(e) => fail(&e),
+        }
+    }
+
+    fn exporting(&self) -> bool {
+        self.window.upgrade().is_some_and(|window| Studio::get(&window).get_exporting())
+    }
+
+    /// Whether the window may close now; else it asks, or closes once a still is written.
     pub fn may_close(&self) -> bool {
         let recording = self.state().moving.job.as_ref().map(|job| job.recording);
         if let Some(recording) = recording {
@@ -458,6 +481,10 @@ impl App {
                 studio.set_closing_recording(recording);
                 studio.set_closing(true);
             });
+            return false;
+        }
+        if self.exporting() {
+            self.state().moving.closing = true;
             return false;
         }
         self.close_moving();
@@ -475,7 +502,12 @@ impl App {
         }
     }
 
+    /// Or once the still that is being written is there.
     fn close_window(&self) {
+        if self.exporting() {
+            self.state().moving.closing = true;
+            return;
+        }
         self.close_moving();
         self.save();
         if let Some(window) = self.window.upgrade() {

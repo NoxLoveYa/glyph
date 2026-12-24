@@ -28,8 +28,8 @@ use crate::{
     looks::{self, SETS},
     save,
     settings::{History, Settings, Turn},
-    store::{self, Left, Named, Place, Trouble},
-    worker::{self, Command, Event, MOST, Opened, Shown, View, smaller},
+    store::{self, Left, Listed, MOST_RECENT, Named, Place, Trouble},
+    worker::{self, Command, Event, Failed, MOST, Opened, Shown, View, smaller},
 };
 use video::{Found, Moving, card, look_at};
 
@@ -46,7 +46,6 @@ const CLOSE_UP: u32 = 10;
 const CLOSEST: u32 = 48;
 /// Fonts that come with the app; `Fonts::names` has them first.
 const BUNDLED: usize = 5;
-const MOST_RECENT: usize = 10;
 /// The longest side of the picture on the card of a recent file.
 const RECENT_SIDE: u32 = 400;
 /// The empty edge around a picture that is cropped, as a part of the lower side of the stage: room to grab the frame.
@@ -74,6 +73,8 @@ struct State {
     folder: Option<PathBuf>,
     /// The settings in it are those of the start: `history` has the present ones.
     left: Left,
+    /// What was done to its lists since it was last written.
+    listed: Vec<Listed>,
     /// The settings can't be read, so they must not be written.
     shut: bool,
     /// The last save failed, which was said.
@@ -115,6 +116,18 @@ struct State {
     /// The stage of the last view, and whether the columns wait to be chosen for it.
     stage: (u32, u32),
     choose_columns: bool,
+    /// They were asked for, so close up as well, and only a drawing of this view or a later one answers.
+    asked: Option<u64>,
+    /// Whether they were chosen by hand when the last view was sent.
+    chosen: bool,
+    /// The number of that view.
+    views: u64,
+    /// What it was of: the source, how it is turned and whether it is cropped. Drawings from before the view `since`,
+    /// the first that had this, are of something else.
+    sent: (u64, Turn, bool),
+    since: u64,
+    /// The view of the newest drawing that was shown.
+    drawn: u64,
     grid: Option<Grid>,
     fitting_cell: u32,
     /// The last error of a drawing, said only once.
@@ -165,6 +178,13 @@ impl App {
                 centre: None,
                 stage: (0, 0),
                 choose_columns: true,
+                asked: None,
+                chosen: false,
+                views: 0,
+                sent: Default::default(),
+                since: 0,
+                drawn: 0,
+                listed: Vec::new(),
                 grid: None,
                 fitting_cell: 1,
                 failed: None,
@@ -295,9 +315,7 @@ impl App {
             state.history.forget_turns(turn);
             if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty()) {
                 state.left.folder = Some(folder.into());
-                state.left.recent.retain(|other| *other != path);
-                state.left.recent.insert(0, path.clone());
-                state.left.recent.truncate(MOST_RECENT);
+                state.list(Listed::Recent(path.clone()));
             }
             state.file = path.clone();
         }
@@ -348,6 +366,18 @@ impl App {
                 // The full screen shows the same drawing, only larger.
                 state.choose_columns |= state.stage != stage && !studio.get_full();
                 state.stage = stage;
+                let chosen = studio.get_columns_chosen();
+                // The reset of the dial.
+                if state.chosen && !chosen {
+                    state.ask_columns();
+                }
+                state.chosen = chosen;
+                state.views += 1;
+                let number = state.views;
+                let sent = (state.shown, state.turn, studio.get_cropping());
+                if sent != state.sent {
+                    (state.sent, state.since) = (sent, number);
+                }
                 let mut look = look(studio, &state.font);
                 look.columns = studio.get_columns().round() as u32;
                 if studio.get_cropping() {
@@ -360,16 +390,20 @@ impl App {
                         original: true,
                         compare: false,
                         turn: state.turn.whole(),
+                        number,
                     }
                 } else {
                     View {
-                        choose_columns: state.choose_columns && state.cell.is_none() && !studio.get_columns_chosen(),
+                        choose_columns: state.choose_columns
+                            && (state.cell.is_none() || state.asked.is_some())
+                            && !chosen,
                         look,
                         stage,
                         cell: state.cell,
                         original: studio.get_original() || studio.get_peek(),
                         compare: studio.get_compare(),
                         turn: state.turn,
+                        number,
                     }
                 }
             };
@@ -422,7 +456,7 @@ impl App {
                 let mut state = self.state();
                 state.font = look.font.clone();
                 state.turn = *turn;
-                state.choose_columns = true;
+                state.ask_columns();
             }
             studio.set_columns_chosen(look.columns != 0);
             if look.columns != 0 {
@@ -574,15 +608,18 @@ impl App {
             (state.folder.as_ref().map(|folder| folder.join(LOOKS)), own)
         };
         if let Some(path) = path {
-            match store::load(&path) {
+            let changed = store::change(&path, |now| {
                 // Deleted by hand while Glyph runs: what is on the cards is all there is.
-                Ok(None) | Err(Trouble::Broken(_)) => {}
-                Ok(Some(now)) => own = now,
-                Err(Trouble::Shut(e)) => return not_saved(&e),
-            }
-            change(&mut own);
-            if let Err(e) = store::save(&path, &own) {
-                return not_saved(&e);
+                let mut now = now.unwrap_or(own);
+                change(&mut now);
+                now
+            });
+            match changed {
+                Ok((now, aside)) => {
+                    aside.into_iter().for_each(|aside| put_aside("looks", aside));
+                    own = now;
+                }
+                Err(e) => return not_saved(&e),
             }
         } else {
             change(&mut own);
@@ -651,9 +688,7 @@ impl App {
         {
             let mut state = self.state();
             state.font = Font::File(path.clone());
-            if !state.left.font_files.contains(&path) {
-                state.left.font_files.insert(0, path);
-            }
+            state.list(Listed::FontFile(path));
         }
         // It may not have the name that is searched for.
         self.with(|studio| studio.set_font_search(SharedString::new()));
@@ -816,12 +851,19 @@ impl App {
             });
         }
         state.left.settings = state.history.now().clone();
-        let saved = store::save(&path, &state.left);
+        let saved = store::change(&path, |now| state.left.merged(now, &state.listed));
+        if saved.is_ok() {
+            state.listed.clear();
+        }
         // The next change tries again, but one message is enough.
         let said = std::mem::replace(&mut state.unsaved, saved.is_err());
         drop(state);
-        if let (Err(e), false) = (saved, said) {
-            not_saved(&e);
+        match saved {
+            Ok((_, Some(aside))) => put_aside("settings", aside),
+            Err(e) if !said => {
+                not_saved(&e);
+            }
+            _ => {}
         }
     }
 
@@ -943,27 +985,21 @@ impl App {
                     }
                 });
             }
-            Event::NotShown(e) => self.not_shown(&e),
+            Event::NotShown(failed) => self.not_shown(failed),
             Event::Copied(what, Ok(())) => kit(|kit| kit.toast(&format!("Copied the {what}"))),
             Event::Copied(_, Err(e)) => fail(&e),
-            Event::Exported(path, written) => {
-                self.with(|studio| studio.set_exporting(false));
-                match written {
-                    Ok(()) => kit(|kit| {
-                        kit.toast_with(&format!("Saved {}", name(&path)), "Show in folder", move || {
-                            show_in_folder(&path);
-                        });
-                    }),
-                    Err(e) => fail(&e),
-                }
-            }
+            Event::Exported(path, written) => self.exported(path, written),
         }
     }
 
-    fn not_shown(&self, e: &Error) {
+    fn not_shown(&self, Failed { error: ref e, id, view, font }: Failed) {
         let back = {
             let mut state = self.state();
-            let (font, good) = (state.font.clone(), state.good_font.clone());
+            // One that comes late, of what a newer drawing or choice has taken the place of, says nothing about now.
+            if state.outdated(id, view) || view < state.drawn || font != state.font {
+                return;
+            }
+            let good = state.good_font.clone();
             if font == good {
                 if state.failed.replace(e.message) != Some(e.message) {
                     fail(e);
@@ -973,7 +1009,9 @@ impl App {
                 eprintln!("{e} ({})", e.detail);
                 let text = format!("Glyph can't draw with {}. It uses {} instead.", font_name(&font), font_name(&good));
                 kit(|kit| kit.error(&text));
-                state.left.font_files.retain(|path| Font::File(path.clone()) != font);
+                if let Font::File(path) = font {
+                    state.list(Listed::NoFontFile(path));
+                }
                 state.font = good.clone();
                 state.history.amend(|now| now.look.font = good);
                 true
@@ -987,9 +1025,12 @@ impl App {
     }
 
     fn show(&self, shown: Shown) {
+        let Shown { texture, original, grid, scale, fitting_cell, font, stage, turn, id, seconds, view } = shown;
+        if self.state().outdated(id, view) {
+            return;
+        }
         #[cfg(debug_assertions)]
         SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let Shown { texture, original, grid, scale, fitting_cell, font, stage, turn, id, seconds } = shown;
         let Ok(drawing) = Image::try_from(texture) else { return };
         let original = original.and_then(|texture| Image::try_from(texture).ok()).unwrap_or_default();
         self.with(|studio| {
@@ -1003,16 +1044,18 @@ impl App {
             if changed {
                 studio.set_line(format!("{} by {} characters", grid.columns, grid.rows).into());
             }
-            if state.shown == id {
-                studio.set_at(seconds as f32);
-                Self::sharpen(&state, grid.columns);
-            }
+            state.drawn = view;
+            studio.set_at(seconds as f32);
+            Self::sharpen(&state, grid.columns);
+            let most = Grid::columns_for(turn.size(state.size), u32::MAX, grid.aspect);
+            studio.set_most_columns(most as i32);
             if let Some((_, x, y)) = state.centre.take_if(|(cell, ..)| *cell == grid.cell_width) {
                 studio.set_centre_x(x);
                 studio.set_centre_y(y);
             }
-            if (state.stage, state.turn) == (stage, turn) && state.choose_columns && !cropping {
-                state.choose_columns = false;
+            let answers = state.asked.is_none_or(|from| view >= from);
+            if (state.stage, state.turn) == (stage, turn) && state.choose_columns && answers && !cropping {
+                (state.choose_columns, state.asked) = (false, None);
                 if !studio.get_columns_chosen() {
                     studio.set_columns(grid.columns as f32);
                 }
@@ -1044,6 +1087,25 @@ impl App {
     }
 }
 
+impl State {
+    /// In a list that other windows of Glyph add to as well.
+    fn list(&mut self, listed: Listed) {
+        self.left.list(&listed);
+        self.listed.push(listed);
+    }
+
+    /// As many columns as can be read, to be worked out for the next view.
+    fn ask_columns(&mut self) {
+        self.choose_columns = true;
+        self.asked = Some(self.views + 1);
+    }
+
+    /// Whether what comes of this view of this source is of something that is not shown any more.
+    fn outdated(&self, id: u64, view: u64) -> bool {
+        id != self.shown || view < self.since
+    }
+}
+
 /// A place on the screens: x, y, width and height in pixels.
 type Room = (i32, i32, i32, i32);
 
@@ -1066,8 +1128,7 @@ fn read<T: serde::de::DeserializeOwned + Default>(folder: Option<&Path>, file: &
     match store::load(&folder.join(file)) {
         Ok(value) => Some(value.unwrap_or_default()),
         Err(Trouble::Broken(aside)) => {
-            let text = format!("Glyph couldn't read your {what}. They are kept in {}.", name(&aside));
-            kit(|kit| kit.error_with(&text, "Show in folder", move || show_in_folder(&aside)));
+            put_aside(what, aside);
             Some(T::default())
         }
         Err(Trouble::Shut(e)) => {
@@ -1078,9 +1139,19 @@ fn read<T: serde::de::DeserializeOwned + Default>(folder: Option<&Path>, file: &
     }
 }
 
+/// Says where a file that made no sense was put.
+fn put_aside(what: &str, aside: PathBuf) {
+    let text = format!("Glyph couldn't read your {what}. They are kept in {}.", name(&aside));
+    kit(|kit| kit.error_with(&text, "Show in folder", move || show_in_folder(&aside)));
+}
+
 fn not_saved(e: &std::io::Error) -> bool {
     eprintln!("not saved: {e}");
-    kit(|kit| kit.error("Glyph couldn't save this. Check the free space on your disk."));
+    let text = match e.kind() {
+        std::io::ErrorKind::WouldBlock => "Glyph couldn't save this, as another window of Glyph is still saving.",
+        _ => "Glyph couldn't save this. Check the free space on your disk.",
+    };
+    kit(|kit| kit.error(text));
     false
 }
 
@@ -1287,5 +1358,38 @@ mod tests {
         app.redo();
         app.redo();
         assert_eq!(held(), print);
+
+        // What comes late. A drawing on the way during a drag counts, one from before a turn or of another picture not.
+        studio.set_open(true);
+        studio.set_stage_width(800);
+        studio.set_stage_height(600);
+        app.edited();
+        let on_the_way = app.state().views;
+        app.edited();
+        assert!(!app.state().outdated(0, on_the_way), "a drag");
+        assert!(app.state().outdated(1, on_the_way), "another picture");
+        app.turn(1);
+        assert!(app.state().outdated(0, on_the_way), "turned since");
+
+        // A failure of a font that is not chosen any more leaves the chosen one, the list and the history alone.
+        app.open_font("chosen.ttf".into());
+        let view = app.state().views;
+        let error = || Error { message: "", detail: String::new() };
+        let failed = |font: &str| Failed { error: error(), id: 0, view, font: Font::File(font.into()) };
+        let chosen = Font::File("chosen.ttf".into());
+        app.not_shown(failed("before.ttf"));
+        assert_eq!(app.state().font, chosen);
+        assert_eq!(app.state().left.font_files, [PathBuf::from("chosen.ttf")]);
+        assert_eq!(app.state().history.now().look.font, chosen);
+        app.not_shown(failed("chosen.ttf"));
+        assert_eq!(app.state().font, Look::default().font);
+        assert!(app.state().left.font_files.is_empty());
+
+        // The window waits for a still that is being written, and stays if it could not be.
+        studio.set_exporting(true);
+        assert!(!app.may_close());
+        app.event(Event::Exported("a.png".into(), Err(error())));
+        assert!(!studio.get_exporting());
+        assert!(app.may_close());
     }
 }
