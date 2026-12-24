@@ -6,6 +6,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// Writes a file. What is at `path` is replaced only once the new one is whole.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = Temporary::beside(path)?;
+    std::fs::write(temporary.path(), bytes)?;
+    temporary.replace(path)
+}
+
 /// A new file beside the target, removed on drop unless it took the target's place.
 pub(super) struct Temporary(PathBuf);
 

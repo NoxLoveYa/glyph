@@ -14,7 +14,7 @@ use engine::{
     font::Fonts,
     grid::Grid,
     look::{Font, Look, Style},
-    media::{Saved, write_png},
+    media::{Saved, write_png, write_whole},
     render::Renderer,
 };
 use slint::wgpu_30::wgpu;
@@ -263,7 +263,7 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                         std::thread::spawn(move || {
                             let written = match made {
                                 Made::Picture(frame) => write_png(&export.path, &frame),
-                                Made::Text(text) => std::fs::write(&export.path, text).map_err(|e| Error {
+                                Made::Text(text) => write_whole(&export.path, text.as_bytes()).map_err(|e| Error {
                                     message: "Glyph couldn't save the file. Check the free space on your disk.",
                                     detail: e.to_string(),
                                 }),
