@@ -10,18 +10,27 @@ import { Player } from "player.slint";
 import { Stage } from "stage.slint";
 import { Kind, Studio } from "state.slint";
 
+// What lies under the drawing, from the bottom of the window up. The window puts its messages above that.
+export global Under {
+    out property <length> bottom: Tokens.low ? 14px : 20px;
+    out property <length> strip: 40px;
+    out property <length> gap: Tokens.low ? 10px : 14px;
+    // Between the drawing and the strip.
+    out property <length> player: Studio.kind == Kind.picture ? 0px : 36px + (Tokens.low ? 4px : 8px);
+    out property <length> all: self.bottom + self.strip + self.player + self.gap;
+    // The same over a full screen, as long as the player shows.
+    out property <length> full-bottom: 20px;
+    out property <length> full-player: 56px;
+    out property <length> full-all: self.full-bottom + (Studio.kind == Kind.picture ? 0px : self.full-player);
+}
+
 // The drawing as large as it gets, one line of controls about seeing it below, and at the right how it is drawn.
 export component StudioScreen inherits StageScreen {
     property <length> top: 4px;
-    property <length> bottom: Tokens.low ? 14px : 20px;
-    property <length> strip: 40px;
-    property <length> gap: Tokens.low ? 10px : 14px;
     // Under the bar.
     property <length> room: root.height - Tokens.bar;
     property <length> side-x: Tokens.window-width - Tokens.gutter - Tokens.side;
     property <length> below-tabs: root.top + 40px + 14px;
-    // Between the drawing and the strip.
-    property <length> player: Studio.kind == Kind.picture ? 0px : 36px + (Tokens.low ? 4px : 8px);
 
     side: true;
     entered => {
@@ -36,21 +45,21 @@ export component StudioScreen inherits StageScreen {
         x: root.stage-left;
         y: root.top;
         width: root.stage-width;
-        height: root.room - self.y - root.gap - root.player - root.strip - root.bottom;
+        height: root.room - self.y - Under.all;
     }
 
     // Nothing is recorded or taken from a camera while it is cropped.
     if Studio.kind == Kind.video || (Studio.kind == Kind.camera && !Studio.cropping): Player {
         x: root.stage-left;
-        y: root.room - root.bottom - root.strip - root.player;
+        y: root.room - Under.bottom - Under.strip - Under.player;
         width: root.stage-width;
     }
 
     if !Studio.cropping: HorizontalLayout {
         x: root.stage-left;
-        y: root.room - root.bottom - root.strip;
+        y: root.room - Under.bottom - Under.strip;
         width: root.stage-width;
-        height: root.strip;
+        height: Under.strip;
         spacing: Tokens.gap;
         cross-axis-alignment: center;
 
@@ -126,19 +135,19 @@ export component StudioScreen inherits StageScreen {
         x: root.side-x;
         y: root.below-tabs - 6px;
         width: Tokens.side;
-        height: root.room - self.y - root.bottom - 4px;
+        height: root.room - self.y - Under.bottom - 4px;
     }
 
     if Studio.tab == 1 && !Studio.cropping: Fonts {
         x: root.side-x;
         y: root.below-tabs;
         width: Tokens.side;
-        height: root.room - self.y - root.bottom - 2px;
+        height: root.room - self.y - Under.bottom - 2px;
     }
 
     if Studio.tab == 2 && !Studio.cropping: Adjust {
         y: root.below-tabs;
-        height: root.room - self.y - root.bottom;
+        height: root.room - self.y - Under.bottom;
     }
 }
 
@@ -190,9 +199,9 @@ export component FullScreen inherits StageScreen {
 
     if Studio.kind != Kind.picture: Rectangle {
         x: (Tokens.window-width - self.width) / 2;
-        y: Tokens.window-height - Tokens.bar + (root.awake || over.has-hover || player.held ? -self.height - 20px : 20px);
+        y: Tokens.window-height - Tokens.bar + (root.awake || over.has-hover || player.held ? -self.height - Under.full-bottom : 20px);
         width: root.player-width;
-        height: 56px;
+        height: Under.full-player;
         border-radius: Tokens.radius-sheet;
         background: Tokens.page;
         border-width: 1px;
