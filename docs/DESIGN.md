@@ -23,9 +23,12 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `app/src/save.rs` | A `Job`: a video saved or a camera recorded, with threads and a renderer of its own |
 | `app/src/settings.rs` | `Settings` (a `Look`, and how the picture is cropped and turned) and `History`: undo and redo |
 | `app/src/store.rs` | `settings.json` and `looks.json` in `%APPDATA%\Glyph` |
+| `app/src/licences.rs` | `THIRD-PARTY.md`, built in, as lines for the settings |
+| `app/build.rs`, `app/assets/` | The icon and the version information of the exe; `icon.py` draws `icon.ico` and `icon.png` |
 | `app/src/looks.rs` | The looks that come with Glyph, and "Surprise me" |
 | `app/src/shots.rs` | Debug builds: photographs the window from inside, by the script named in `GLYPH_SHOTS` |
-| `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `compare.slint` and `crop.slint` what lies over it, `player.slint` the row under it for what moves, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `state.slint` what both sides share |
+| `app/ui/` | `start.slint` and `studio.slint` the screens, `stage.slint` the drawing, `compare.slint` and `crop.slint` what lies over it, `player.slint` the row under it for what moves, `looks.slint`, `fonts.slint` and `adjust.slint` the tabs at its right, `settings.slint` the settings and the licences, `state.slint` what both sides share |
+| `docs/images/` | The pictures of the README, made with Glyph from public domain sources |
 
 ## Contract
 
@@ -33,6 +36,9 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 // media
 pub fn read_picture(path: &Path, most: u32) -> Result<Frame, Error>;   // longest side at most `most`, upright
 pub fn write_png(path: &Path, frame: &Frame) -> Result<(), Error>;
+
+pub enum Program { Beside, Installed }                  // the FFmpeg next to the exe, or one on the PATH
+pub fn program() -> Option<Program>;                    // starts it to be sure, so not on the UI thread
 
 pub fn probe(path: &Path) -> Result<Media, Error>;       // by content; a file with one frame is a Picture
 pub enum Media { Picture, Video(Clip) }                 // animated GIF, PNG and WebP are videos
@@ -183,6 +189,10 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   `.1.bak`) and said; one that can't be opened is not written. A new field needs a default (`#[serde(default)]`).
   `looks.json` is read again before each change, as another window may have written it.
 - Tests and photographs set `GLYPH_FOLDER`; they never touch the real folder.
+- The settings hold the theme and what Glyph is, nothing else. The theme is set before the first frame. Slint's mark
+  (`AboutSlint`) stays there: its licence asks for it.
+- The licences have thousands of lines: they are broken into lines when first opened, and only those in view exist.
+- The window gets its icon by hand (`show_icon`), in the exact sizes of the title and the taskbar.
 - Light is mixed in linear light: a cell's brightness is the mean of its linear pixels.
 - Reading, atlases and saving run off the UI thread. An older result never replaces a newer one.
 - Files other people made are untrusted: sizes are checked before memory is taken, a name is an argument, never a shell line.
