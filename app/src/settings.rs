@@ -137,7 +137,8 @@ mod tests {
         history.step(look.clone(), "", later(500));
         assert_eq!(history.undo(), Some(&with(0.7)), "the settings before the look");
         assert_eq!(history.undo(), Some(&with(0.0)), "the whole drag");
-        assert_eq!((history.undo(), history.can()), (None, (false, true)));
+        assert_eq!(history.undo(), None);
+        assert_eq!(history.can(), (false, true));
         assert_eq!((history.redo().cloned(), history.redo().cloned()), (Some(with(0.7)), Some(look)));
         history.undo();
         history.step(with(0.1), "Contrast", later(600));

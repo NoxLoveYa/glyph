@@ -152,7 +152,7 @@ fn run(commands: &Receiver<Command>, tell: impl Fn(Event) + Clone + Send + 'stat
                     worker.undrawn = looks
                         .iter()
                         .rev()
-                        .filter(|l| worker.card != size || !worker.looks.contains(l))
+                        .filter(|l| worker.card != size || !worker.looks.contains(l) || worker.undrawn.contains(l))
                         .cloned()
                         .collect();
                     worker.looks = looks;
@@ -319,7 +319,8 @@ impl Worker {
 
     fn size(&self) -> Option<(u32, u32)> {
         let upright = self.picture.as_ref().map(|picture| (picture.width, picture.height));
-        upright.map(|(width, height)| if self.turn.quarters % 2 == 0 { (width, height) } else { (height, width) })
+        upright
+            .map(|(width, height)| if self.turn.quarters.is_multiple_of(2) { (width, height) } else { (height, width) })
     }
 
     fn aspect(&mut self, look: &Look) -> Result<f32, Error> {
@@ -353,7 +354,7 @@ fn turned(frame: &Frame, turn: Turn) -> Cow<'_, Frame> {
         return Cow::Borrowed(frame);
     }
     let from = (frame.width as usize, frame.height as usize);
-    let (width, height) = if turn.quarters % 2 == 0 { from } else { (from.1, from.0) };
+    let (width, height) = if turn.quarters.is_multiple_of(2) { from } else { (from.1, from.0) };
     let pixels = frame.rgba.as_chunks::<4>().0;
     let mut rgba = Vec::with_capacity(frame.rgba.len());
     for y in 0..height {

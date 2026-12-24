@@ -191,8 +191,8 @@ impl App {
             let picture = clipboard.get_image().map_err(nothing)?;
             let mut rgba = picture.bytes.into_owned();
             // Some apps leave the fourth byte empty.
-            if rgba.chunks_exact(4).all(|pixel| pixel[3] == 0) {
-                rgba.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+            if rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
+                rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
             }
             let frame = Frame { width: picture.width as u32, height: picture.height as u32, rgba };
             Ok(("Pasted picture".into(), smaller(&frame, MOST).into_owned()))
