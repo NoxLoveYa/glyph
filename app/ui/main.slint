@@ -6,7 +6,7 @@ import { Glyphs, Tool } from "parts.slint";
 import { Saving } from "player.slint";
 import { StartScreen } from "start.slint";
 import { FontRow, Kind, Studio, Tile } from "state.slint";
-import { FullScreen, StudioScreen } from "studio.slint";
+import { FullScreen, StudioScreen, Under } from "studio.slint";
 
 export { CardMenu, FontRow, Frame, Kind, MenuRow, Shell, Studio, Tile, Tokens }
 
@@ -17,6 +17,8 @@ export component MainWindow inherits AppWindow {
     // A moment after a change that is remembered.
     callback save();
 
+    // Over the lower edge of the drawing. Before one is open: as on a page of the kit.
+    toast-bottom: !Studio.open ? 24px : (Studio.full ? Under.full-all : Under.all) + 12px;
     title: Studio.open ? Studio.name + " - Glyph" : "Glyph";
 
     // What a control or a text field uses never gets here.
