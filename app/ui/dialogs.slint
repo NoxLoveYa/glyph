@@ -5,7 +5,7 @@ export component NameDialog inherits Dialog {
     open: Studio.naming;
     own-focus: true;
     title: Studio.named < 0 ? "Save look" : "Rename look";
-    text: Studio.named < 0 ? "Everything but the picture is kept, to use on any other." : "";
+    text: Studio.named < 0 ? "It keeps everything but the picture." : "";
     main: Studio.named < 0 ? "Save look" : "Rename";
     main-enabled: Studio.new-name != "";
     accepted => {

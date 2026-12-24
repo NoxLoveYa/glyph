@@ -60,6 +60,8 @@ struct State {
     left: Left,
     /// The settings can't be read, so they must not be written.
     shut: bool,
+    /// The last save failed, which was said.
+    unsaved: bool,
     save_due: bool,
     history: History,
     /// The user's own come first.
@@ -113,6 +115,7 @@ impl App {
             state: Mutex::new(State {
                 folder,
                 shut,
+                unsaved: false,
                 save_due: false,
                 history: History::new(left.settings.clone()),
                 looks: own.into_iter().chain(looks::built_in()).collect(),
@@ -384,12 +387,13 @@ impl App {
         self.edited();
     }
 
-    /// Whether this slider was pressed a moment ago too.
+    /// A slider is pressed: whether it was a moment ago too.
     pub fn twice(&self, slider: SharedString) -> bool {
         let mut state = self.state();
         let twice = state.pressed.take().is_some_and(|(last, at)| last == slider && at.elapsed() < TWICE);
         if !twice {
             state.pressed = Some((slider, Instant::now()));
+            state.history.cut();
         }
         twice
     }
@@ -487,7 +491,7 @@ impl App {
                     }
                 })
                 .collect();
-            studio.set_looks(ModelRc::new(VecModel::from(tiles)));
+            studio.set_looks(cards(studio.get_looks(), tiles));
         });
         self.with(|studio| self.mark_look(studio));
         self.draw_cards();
@@ -669,17 +673,7 @@ impl App {
         }
         window.set_file_rows(ModelRc::new(VecModel::from(rows)));
         let studio = Studio::get(&window);
-        // The cards keep the focus when only a picture came.
-        match studio.get_recents().as_any().downcast_ref::<VecModel<Tile>>() {
-            Some(model) if model.row_count() == tiles.len() => {
-                for (i, tile) in tiles.into_iter().enumerate() {
-                    if model.row_data(i).as_ref() != Some(&tile) {
-                        model.set_row_data(i, tile);
-                    }
-                }
-            }
-            _ => studio.set_recents(ModelRc::new(VecModel::from(tiles))),
-        }
+        studio.set_recents(cards(studio.get_recents(), tiles));
     }
 
     /// Not on every step of a slider or of a window that is moved.
@@ -713,10 +707,11 @@ impl App {
             });
         }
         state.left.settings = state.history.now().clone();
-        if let Err(e) = store::save(&path, &state.left) {
-            // Said once: it would come again with every change.
-            state.shut = true;
-            drop(state);
+        let saved = store::save(&path, &state.left);
+        // The next change tries again, but one message is enough.
+        let said = std::mem::replace(&mut state.unsaved, saved.is_err());
+        drop(state);
+        if let (Err(e), false) = (saved, said) {
             not_saved(&e);
         }
     }
@@ -996,6 +991,19 @@ fn font_name(font: &Font) -> SharedString {
 
 fn recent(path: &Path) -> Tile {
     Tile { name: name(path), path: path.to_string_lossy().as_ref().into(), ..Default::default() }
+}
+
+/// The same cards with what is new on them, so that one of them keeps the focus; others if there are more or fewer.
+fn cards(before: ModelRc<Tile>, tiles: Vec<Tile>) -> ModelRc<Tile> {
+    if before.row_count() != tiles.len() {
+        return ModelRc::new(VecModel::from(tiles));
+    }
+    for (i, tile) in tiles.into_iter().enumerate() {
+        if before.row_data(i).as_ref() != Some(&tile) {
+            before.set_row_data(i, tile);
+        }
+    }
+    before
 }
 
 fn picture(frame: &Frame) -> Image {

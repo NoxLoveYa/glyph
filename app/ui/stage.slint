@@ -90,7 +90,7 @@ export component Stage inherits Rectangle {
         border-color: Tokens.edge;
     }
 
-    if scope.ring: Rectangle {
+    if scope.ring && root.border-radius > 0px: Rectangle {
         x: 5px;
         y: 5px;
         width: root.width - 10px;

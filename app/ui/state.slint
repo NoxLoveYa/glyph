@@ -84,7 +84,7 @@ export global Studio {
     callback edited();
     // The change is complete, one step to undo. Changes of the same control right after each other are one step.
     callback settled(string);
-    // Whether this slider was pressed a moment ago too.
+    // This slider is pressed. Whether it was a moment ago too.
     callback twice(string) -> bool;
     callback undo();
     callback redo();

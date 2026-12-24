@@ -20,8 +20,9 @@ export component Looks inherits Rectangle {
         y: 0px;
         width: root.width + 6px + 16px;
         height: root.height - 32px - 12px;
+        content-height: cards.height;
 
-        Rectangle {
+        cards := Rectangle {
             x: 6px;
             y: 0px;
             width: root.width;

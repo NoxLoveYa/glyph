@@ -76,16 +76,13 @@ pub fn built_in() -> Vec<Named> {
             },
         ),
         look(
-            "Line art",
+            "Pink neon",
             Look {
-                columns: 140,
-                style: Style::Edges,
-                font: font("Press Start 2P"),
-                characters: " |/-\\_".into(),
-                exposure: 2.4,
-                invert: true,
-                ink: Ink::One([24, 22, 28]),
-                ground: [250, 249, 246],
+                line_height: 0.8,
+                exposure: 0.6,
+                contrast: 0.1,
+                ink: Ink::One([255, 150, 200]),
+                ground: [42, 13, 46],
                 ..plain()
             },
         ),

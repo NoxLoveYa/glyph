@@ -164,6 +164,7 @@ fn run(window: &MainWindow, kit: &nuk::Kit, app: &Arc<App>, step: &str) {
                 "gamma" => studio.set_gamma(number(1)),
                 "invert" => studio.set_invert(number(1) > 0.0),
                 "one-colour" => studio.set_one_colour(number(1) > 0.0),
+                "dragging" => studio.set_dragging(number(1) > 0.0),
                 "original" => studio.set_original(number(1) > 0.0),
                 "close-up" => studio.set_close_up(number(1) > 0.0),
                 "ink" => studio.set_ink(colour()),

@@ -74,6 +74,11 @@ impl History {
         self.last = Some((control.into(), at));
     }
 
+    /// The next step is one of its own, whatever it changes.
+    pub fn cut(&mut self) {
+        self.last = None;
+    }
+
     /// Corrects what is set now without a step.
     pub fn amend(&mut self, correct: impl FnOnce(&mut Settings)) {
         correct(&mut self.now);
