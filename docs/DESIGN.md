@@ -8,9 +8,10 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | Path | Does |
 |---|---|
 | `engine/src/look.rs` | `Look`: every setting. Plain data |
+| `engine/src/palettes.rs` | Named lists of colours to choose from |
 | `engine/src/grid.rs` | `Grid`: columns, rows, whole pixels per cell, the cell's exact aspect |
 | `engine/src/media.rs`, `engine/src/media/` | FFmpeg: pictures, videos and webcams to `Frame`s, `Frame`s to PNG, MP4 and GIF |
-| `engine/src/font.rs` | The fonts there are, and `Atlas`: the characters of a `Look`'s font at one cell size |
+| `engine/src/font.rs` | The fonts there are, and `Atlas`: the characters of a `Look`'s font at one cell size, or the dots and blocks Glyph draws itself |
 | `engine/src/render.rs`, `engine/src/render/`, `engine/src/shaders/` | `Renderer`: a `Frame`, an `Atlas` and a `Look` to a texture, a PNG's pixels, text or HTML |
 | `app/` | The window. Only it knows Slint and the kit |
 | `app/src/worker.rs` | The one thread that has the fonts and the `Renderer`: views, the cards of the looks, export, copy |
@@ -57,6 +58,24 @@ impl Movie { pub fn create(path: &Path, size: (u32, u32), rate: (u32, u32),
              pub fn canceller(&self) -> Canceller; }
 pub enum Saved { Whole, Silent, Cancelled }             // Silent: saved, the sound asked for couldn't be added
 
+// look
+pub struct Look { /* ... */ pub dithering: f32,         // 0..=1, 0.8 unless set
+                  pub ink: Ink }
+pub enum Style { Shading, Shape, Edges, Dots, Blocks }
+impl Style { pub fn uses_font(self) -> bool; }          // whether font, line_height and characters change anything
+pub enum Ink { Picture, One([u8; 3]),
+               Scale(Vec<[u8; 3]>),                     // dark to light, by brightness, mixed between two
+               Nearest(Vec<[u8; 3]>) }                  // only these, dithered between two
+pub const MOST_COLOURS: usize = 16;                     // more are left out; none at all is `Picture`
+
+// palettes: a look keeps the colours, not the name
+pub const PALETTES: [Palette; 10];
+pub struct Palette { pub name: &'static str, pub colours: &'static [[u8; 3]],
+                     pub mixed: bool,                   // for `Scale`, else for `Nearest`
+                     pub ground: [u8; 3],               // that goes with them
+                     pub light: bool }                  // the ground is light: wants `Look::invert`
+impl Palette { pub fn ink(&self) -> Ink; }
+
 // grid: rows come from the exact aspect, not from the rounded cell
 pub struct Grid { pub columns: u32, pub rows: u32, pub cell_width: u32, pub cell_height: u32, pub aspect: f32 }
 impl Grid { pub fn new(picture: (u32, u32), columns: u32, aspect: f32, width: u32) -> Self; }
@@ -64,10 +83,11 @@ impl Grid { pub fn new(picture: (u32, u32), columns: u32, aspect: f32, width: u3
 // font
 pub struct Fonts;                                       // bundled and installed
 impl Fonts { pub fn load() -> Self; pub fn names(&self) -> Vec<String>; /* bundled first */
-             pub fn aspect(&self, font: &Font, line_height: f32) -> Result<f32, Error>;   // height by width of a cell
+             pub fn aspect(&self, look: &Look) -> Result<f32, Error>;   // height by width of a cell; 2 without a font
              pub fn atlas(&self, look: &Look, cell: (u32, u32)) -> Result<Atlas, Error>; }
 pub struct Atlas { pub cell: (u32, u32),
-                   pub characters: Vec<char>,           // least ink first; a space is always there; at most 256
+                   pub characters: Vec<char>,           // least ink first; a space is always there; at most 256.
+                                                        // Dots and blocks: by their bits, the empty one first
                    pub ink: Vec<f32>,                   // 0..=1 for each, 1 is the fullest of them
                    pub shape: Vec<[f32; 6]>,            // ink in 2 columns x 3 rows, row by row, 1 is the fullest region
                    pub pixels: Vec<u8> }                // coverage, one cell under the other: cell.0 x cell.1 * len
@@ -101,6 +121,20 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   in pixels cuts the drawing, not the characters. Tiny cells are stretched a little by the rounding.
 - The renderer uses no compute: the limits of the device Slint makes have none.
 - Shape: where a cell is flat its ink alone decides, as in Shading; the more contrast in it, the more the place of the ink.
+- Dithering is ordered: each cell (each dot, of Dots) has its own threshold from a 64 x 64 table of blue noise that never
+  moves, so video holds still. In a flat part a cell asks for ink up to half the way to the next characters away, at least
+  0.035: so few characters mix evenly, and of many those of like ink mix instead of making a band each. None of it at
+  edges, nor where the picture is as good as black or white. At 0 each cell has the nearest.
+- Dots and blocks are atlases like any other (`font/drawn.rs`), drawn by Glyph because most fonts lack them or leave gaps:
+  the place in the atlas is the bits that are lit. Blocks have ░▒▓ after the sixteen quarters, as even greys mixed in sRGB.
+  Their pattern has one sample for a dot or a quarter, made clearer against what is around it (`detail`); each dot has its
+  own hold for `draw_next`.
+- With the colours of the picture a dot has its colour, and a block the one that looks like the picture's over the ground.
+  A colour of `Nearest` is one of the two whose mix comes nearest in Oklab, where a coarse mix counts against them; it
+  holds in `draw_next` as characters do.
+- The page of `html` has dots and blocks in Cascadia Mono (in Windows 11), each a little over the next: at any zoom soft
+  edges would leave lines between them. In a font without them their widths differ, and lines go ragged.
+- The controls know nothing of dithering and palettes yet: `State::look` keeps them, so that no look loses them.
 - Fit shows the whole picture with the largest whole-pixel cells; if they leave more than a tenth of the stage empty, with
   cells a pixel larger, shown smaller. `Look::columns` 0 means that Glyph chooses: 40 to 200, in cells of at least 4 pixels.
   Full screen keeps the columns.
