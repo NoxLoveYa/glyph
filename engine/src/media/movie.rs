@@ -58,6 +58,8 @@ pub struct Movie {
     made: Temporary,
     gif: bool,
     recording: bool,
+    /// The FFmpeg that makes the result out of `made`: tests put a mute program in its place.
+    converter: fn() -> Command,
 }
 
 fn unsaved(detail: impl std::fmt::Display) -> Error {
@@ -126,7 +128,8 @@ impl Movie {
         command.stdin(Stdio::piped());
         let (process, pipe, palette) = Process::spawn(&mut command)?;
         let path = path.to_owned();
-        Ok(Self { process, pipe, palette, size, rate, frames: 0, sound, path, made, gif, recording })
+        let converter = ffmpeg;
+        Ok(Self { process, pipe, palette, size, rate, frames: 0, sound, path, made, gif, recording, converter })
     }
 
     /// For ending the movie from another thread: `finish` then saves nothing and says `Saved::Cancelled`.
@@ -195,14 +198,18 @@ impl Movie {
         }
         // A GIF has no sound to miss.
         let silent = !self.gif && self.sound.is_some() && other.is_none();
-        other.unwrap_or(self.made).replace(&self.path).map_err(unsaved)?;
+        let file = other.unwrap_or(self.made);
+        // The first FFmpeg's own file has had no look yet.
+        if !has_a_picture(&file) {
+            return Err(unsaved("FFmpeg made a file without a picture"));
+        }
+        file.replace(&self.path).map_err(unsaved)?;
         Ok(if silent { Saved::Silent } else { Saved::Whole })
     }
 
     /// The end of a recording: from here on whatever fails, what there is of it stays in a file.
     fn keep(self, palette: &[u8], cut: bool, canceller: &Canceller) -> Result<Saved, Error> {
-        // Without a cut FFmpeg has ended well with every frame in the file.
-        let pictures = if cut { has_pictures(ffmpeg(), &self.made) } else { Some(true) };
+        let pictures = has_pictures(ffmpeg(), &self.made);
         if pictures == Some(false) {
             return Err(unsaved("writing failed before a picture was on the disk"));
         }
@@ -226,11 +233,11 @@ impl Movie {
     /// The MP4 in the usual layout, from the one in fragments that a recording is written as.
     fn remux(&self, canceller: &Canceller) -> Result<Temporary, Error> {
         let whole = Temporary::beside(&self.path).map_err(unsaved)?;
-        let mut command = ffmpeg();
+        let mut command = (self.converter)();
         command.args(["-protocol_whitelist", "file", "-f", "mp4", "-i"]).arg(self.made.url());
         command.args(["-map", "0:v:0", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", "-y"]).arg(whole.url());
         let (output, _) = canceller.run(&mut command, &[])?.ok_or_else(|| unsaved("cancelled"))?;
-        if !output.status.success() {
+        if !output.status.success() || !has_a_picture(&whole) {
             return Err(unsaved(format!("{}: {}", output.status, String::from_utf8_lossy(&output.stderr))));
         }
         Ok(whole)
@@ -246,7 +253,7 @@ impl Movie {
             palette
         };
         let gif = Temporary::beside(&self.path).map_err(unsaved)?;
-        let mut command = ffmpeg();
+        let mut command = (self.converter)();
         command.args(["-protocol_whitelist", "file", "-f", "matroska", "-i"]).arg(self.made.url());
         command.args(["-protocol_whitelist", "pipe", "-f", "png_pipe", "-i", "pipe:0"]);
         // A faint, regular dither: noise would blur thin characters and make the file large.
@@ -254,7 +261,7 @@ impl Movie {
         command.args(["-lavfi", graph, "-loop", "0", "-f", "gif", "-y"]).arg(gif.url());
         command.stdin(Stdio::piped());
         let (output, fed) = canceller.run(&mut command, palette)?.ok_or_else(|| unsaved("cancelled"))?;
-        if !output.status.success() || !fed {
+        if !output.status.success() || !fed || !has_a_picture(&gif) {
             return Err(unsaved(format!("{}: {}", output.status, String::from_utf8_lossy(&output.stderr))));
         }
         Ok(gif)
@@ -292,14 +299,14 @@ impl Movie {
         for way in ways {
             let with = Temporary::beside(&self.path).map_err(unsaved)?;
             let Some(file) = file() else { break };
-            let mut command = ffmpeg();
+            let mut command = (self.converter)();
             command.args(["-protocol_whitelist", "file", "-f", "mp4", "-i"]).arg(self.made.url());
             command.args(["-ss", &format!("{:.6}", sound.from), "-t", &format!("{seconds:.6}")]);
             input(&mut command, file);
             command.args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]).args(way);
             command.args(["-movflags", "+faststart", "-f", "mp4", "-y"]).arg(with.url());
             let Some((output, _)) = canceller.run(&mut command, &[])? else { break };
-            if output.status.success() {
+            if output.status.success() && has_a_picture(&with) {
                 // Written over in the meantime, it is not the sound of these pictures.
                 return Ok((stamp(&sound.file) == sound.stamp).then_some(with));
             }
@@ -312,7 +319,12 @@ impl Movie {
     }
 }
 
-/// Whether a file that was being written when something failed got as far as a picture. `None` where that couldn't be
+/// What FFmpeg made takes the place of what it was made from only if this says so: ending well is no proof of it.
+fn has_a_picture(made: &Temporary) -> bool {
+    has_pictures(ffmpeg(), made) == Some(true)
+}
+
+/// Whether a file that FFmpeg wrote, whole or not, got as far as a picture. `None` where that couldn't be
 /// found out: it is `Some(false)` only of an empty file, or one FFmpeg read without a complaint and found none in.
 fn has_pictures(mut ffmpeg: Command, made: &Temporary) -> Option<bool> {
     if std::fs::metadata(made.path()).is_ok_and(|file| file.len() == 0) {
@@ -364,7 +376,7 @@ fn encoder() -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::process::open;
+    use crate::media::process::{Process, open};
     use crate::media::testing::Folder;
     use crate::media::{Media, Video, probe, read_picture};
 
@@ -551,6 +563,74 @@ mod tests {
         assert_eq!(folder.names(), ["out 2.mkv", "out 2.mp4", "out.gif", "out.mkv", "out.mp4"]);
     }
 
+    /// Ends well, whatever it is asked, and writes nothing.
+    fn mute() -> Command {
+        let mut command = Command::new("cmd");
+        command.args(["/c", "rem"]);
+        command
+    }
+
+    #[test]
+    fn a_recording_whose_conversion_writes_nothing_stays_as_it_was_written() {
+        let folder = Folder::new("mute-recording");
+        std::fs::write(folder.0.join("out.gif"), b"old").unwrap();
+        // What a GIF is made from is a large video, which goes over no file.
+        let kept = [folder.0.join("out.mp4"), folder.0.join("out.mkv")];
+        let saved = ["out.mp4", "out.gif"].map(|name| {
+            let mut movie = Movie::record(&folder.0.join(name), (64, 48), (25, 1)).unwrap();
+            for number in 0..30 {
+                movie.write(&flat(number, (64, 48))).unwrap();
+            }
+            movie.converter = mute;
+            movie.finish().unwrap()
+        });
+        assert_eq!(saved, [Saved::Whole, Saved::Elsewhere(kept[1].clone())]);
+        for path in kept {
+            assert_eq!(check_colours(&path, (64, 48)), 30, "{}", path.display());
+        }
+        assert_eq!(std::fs::read(folder.0.join("out.gif")).unwrap(), b"old");
+        assert_eq!(folder.names(), ["out.gif", "out.mkv", "out.mp4"]);
+    }
+
+    #[test]
+    fn a_file_without_a_picture_takes_no_ones_place() {
+        let folder = Folder::new("mute-export");
+        let sound = folder.make("sound.m4a", &["-f", "lavfi", "-i", "sine=d=1", "-c:a", "aac"]);
+        for name in ["old.mp4", "old.gif"] {
+            std::fs::write(folder.0.join(name), b"old").unwrap();
+        }
+        let before = folder.names();
+        let framed = |mut movie: Movie| {
+            movie.write(&flat(0, (64, 48))).unwrap();
+            movie
+        };
+        let export = |name| framed(Movie::create(&folder.0.join(name), (64, 48), (25, 1), None).unwrap());
+
+        // The first FFmpeg ends well and leaves its file empty.
+        let record = |name| framed(Movie::record(&folder.0.join(name), (64, 48), (25, 1)).unwrap());
+        for mut movie in [export("old.mp4"), record("old.mp4")] {
+            movie.process = Process::spawn(&mut mute()).unwrap().0;
+            std::fs::write(movie.made.path(), b"").unwrap();
+            assert!(movie.finish().is_err());
+        }
+
+        let mut movie = export("old.gif");
+        movie.converter = mute;
+        assert!(movie.finish().is_err());
+        assert_eq!(folder.names(), before);
+        for name in ["old.mp4", "old.gif"] {
+            assert_eq!(std::fs::read(folder.0.join(name)).unwrap(), b"old", "{name}");
+        }
+
+        // Where only adding the sound writes nothing, the movie is silent.
+        let path = folder.0.join("old.mp4");
+        let part = (File::open(&sound).unwrap(), 0.0);
+        let mut movie = framed(Movie::create(&path, (64, 48), (25, 1), Some(part)).unwrap());
+        movie.converter = mute;
+        assert_eq!(movie.finish().unwrap(), Saved::Silent);
+        assert_eq!(read_picture(&path, 100).unwrap().width, 64);
+    }
+
     #[test]
     fn only_a_file_that_proves_empty_has_no_picture() {
         let folder = Folder::new("looked-into");
@@ -569,9 +649,7 @@ mod tests {
         assert_eq!(look(&whole[..first + 1000], ffmpeg()), None, "one it complains about");
         assert_eq!(look(&whole, ffmpeg()), Some(true));
         assert_eq!(look(&whole[..first], ffmpeg()), Some(false), "a header and nothing after it");
-        let mut mute = Command::new("cmd");
-        mute.args(["/c", "rem"]);
-        assert_eq!(look(&whole[..first], mute), None, "a program that ends well and says nothing");
+        assert_eq!(look(&whole[..first], mute()), None, "a program that ends well and says nothing");
         assert_eq!(look(b"", gone()), Some(false), "nothing at all");
     }
 
