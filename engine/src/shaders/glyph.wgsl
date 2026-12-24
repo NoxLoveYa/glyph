@@ -305,7 +305,7 @@ fn dots(cell: vec2i, had: i32) -> vec4f {
         let value = textureLoad(second, at, 0);
         // Where it is dark all around a dot takes more light, and where it is light a hole takes more shade: the grain of a
         // plain wall would throw lone specks into it.
-        let lone = 0.25 * (1.0 - smoothstep(0.1, 0.26, value.g)) - 0.15 * smoothstep(0.76, 0.9, value.g);
+        let lone = 0.4 * (1.0 - smoothstep(0.1, 0.26, value.g)) - 0.15 * smoothstep(0.76, 0.9, value.g);
         var threshold = mix(0.5, clamp(0.1 + 0.87 * turn(at), 0.14, 0.93) + lone, look.dithering);
         // Each dot stays as it is for a while, whatever the others do.
         if (had >= 0) { threshold += select(1.0, -1.0, ((had >> u32(i)) & 1) == 1) * look.margin * 2.5; }
