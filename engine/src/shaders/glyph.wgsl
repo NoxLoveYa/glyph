@@ -112,7 +112,7 @@ fn turn(at: vec2i) -> f32 {
     return (textureLoad(noise, at & vec2i(63), 0).r * 255.0 + 0.5) / 256.0;
 }
 
-// How much of a dot is lit, with the difference to what is around it made larger.
+// How much of a dot is lit, with the difference to what is around it made larger; and how light it is around.
 @fragment fn detail(@builtin(position) p: vec4f) -> @location(0) vec4f {
     let here = tone(light(ground_or(vec2i(p.xy))));
     var sum = vec2f(0.0);
@@ -122,8 +122,9 @@ fn turn(at: vec2i) -> f32 {
             sum += vec2f(tone(light(ground_or(vec2i(p.xy) + vec2i(x, y) * 2))), 1.0) * weight;
         }
     }
+    let around = sum.x / sum.y;
     let more = mix(2.0, 0.8, look.dithering);
-    return vec4f(here + (here - sum.x / sum.y) * more, 0.0, 0.0, 1.0);
+    return vec4f(here + (here - around) * more, around, 0.0, 1.0);
 }
 
 // Which way it gets lighter, and how clearly there is an edge: Sobel's direction with Gaussian weights, and a
@@ -266,8 +267,9 @@ fn nearest(goal: vec3f, threshold: f32) -> vec3f {
             let long = dot(step, step);
             let part = clamp(dot(goal - a, step) / max(long, 1e-6), 0.0, 1.0);
             let off = goal - a - step * part;
-            // Two that are far apart make a coarse mix.
-            let far = dot(off, off) + long * part * (1.0 - part) * mix(1.0, 0.5, look.dithering);
+            // Two that are far apart make a coarse mix, and more so two hues: red and cyan never look grey.
+            let coarse = long + 0.5 * dot(step.yz, step.yz);
+            let far = dot(off, off) + coarse * part * (1.0 - part) * mix(1.0, 0.5, look.dithering);
             if (far < least) {
                 least = far;
                 found = select(look.colours[i].rgb, look.colours[j].rgb, part > threshold);
@@ -300,12 +302,16 @@ fn dots(cell: vec2i, had: i32) -> vec4f {
     for (var i = 0; i < 8; i++) {
         // Braille counts down the columns, but the last row came later.
         let at = cell * vec2i(2, 4) + select(vec2i(i / 3, i % 3), vec2i(i - 6, 3), i >= 6);
-        var threshold = mix(0.5, 0.1 + 0.87 * turn(at), look.dithering);
+        let value = textureLoad(second, at, 0);
+        // Where it is dark all around a dot takes more light, and where it is light a hole takes more shade: the grain of a
+        // plain wall would throw lone specks into it.
+        let lone = 0.25 * (1.0 - smoothstep(0.1, 0.26, value.g)) - 0.15 * smoothstep(0.76, 0.9, value.g);
+        var threshold = mix(0.5, clamp(0.1 + 0.87 * turn(at), 0.14, 0.93) + lone, look.dithering);
         // Each dot stays as it is for a while, whatever the others do.
         if (had >= 0) { threshold += select(1.0, -1.0, ((had >> u32(i)) & 1) == 1) * look.margin * 2.5; }
         let c = vec4f(ground_or(at), 1.0);
         all += c;
-        if (textureLoad(second, at, 0).r > threshold) {
+        if (value.r > threshold) {
             bits |= 1 << u32(i);
             lit += c;
         }
