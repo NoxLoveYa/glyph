@@ -18,9 +18,12 @@ use std::{
 
 use windows_sys::Win32::{
     Storage::FileSystem::GetDiskFreeSpaceExW,
-    System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-        JobObjectBasicAccountingInformation, QueryInformationJobObject,
+    System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        },
+        Threading::GetCurrentProcess,
     },
 };
 
@@ -136,8 +139,12 @@ fn work(job: &Job, dir: &Path, log: &Path, tell: &mut dyn FnMut(News)) -> Result
         arg
     };
     let mut command = Command::new(program);
-    if matches!(job, Job::Remove { .. }) {
-        // The uninstaller leaves the copy of itself in its temporary folder: that is this one, which goes.
+    // The uninstaller goes on in a copy of itself, and ends before that one has deleted everything.
+    let tree = matches!(job, Job::Remove { .. })
+        .then(Tree::join)
+        .transpose()?;
+    if tree.is_some() {
+        // The uninstaller leaves that copy in its temporary folder: that is this one, which goes.
         command.env("TEMP", dir).env("TMP", dir);
     }
     let child = command
@@ -146,7 +153,7 @@ fn work(job: &Job, dir: &Path, log: &Path, tell: &mut dyn FnMut(News)) -> Result
         .args(Some(own).filter(|own| !own.is_empty()))
         .current_dir(dir)
         .spawn()?;
-    let (ended_well, why) = follow(child, &said, matches!(job, Job::Remove { .. }), tell)?;
+    let (ended_well, why) = follow(child, tree, &said, tell)?;
     let no_room = match job {
         Job::Install { .. } if ended_well => return Ok(()),
         // Its entry is what Windows lists.
@@ -161,12 +168,10 @@ fn work(job: &Job, dir: &Path, log: &Path, tell: &mut dyn FnMut(News)) -> Result
 /// Tells what window.iss writes until the program has ended: whether it ended well, and why not if it said so.
 fn follow(
     mut child: Child,
+    tree: Option<Tree>,
     said: &Path,
-    with_all_it_starts: bool,
     tell: &mut dyn FnMut(News),
 ) -> io::Result<(bool, Option<Why>)> {
-    // The uninstaller goes on in a copy of itself, and ends before that one has deleted everything.
-    let tree = with_all_it_starts.then(|| Tree::of(&child)).transpose()?;
     let mut said = fs::OpenOptions::new()
         .read(true)
         .share_mode(SHARE_ALL)
@@ -176,7 +181,7 @@ fn follow(
     loop {
         // Asked first, so that the last lines are read after the end.
         let ended = child.try_wait()?;
-        let all_ended = tree.as_ref().is_none_or(Tree::is_empty);
+        let all_ended = tree.as_ref().map_or(Ok(true), Tree::is_alone)?;
         said.read_to_end(&mut rest)?;
         while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = rest.drain(..=end).collect();
@@ -221,11 +226,13 @@ fn read(line: &str) -> Option<Line> {
     }
 }
 
-/// A program and everything it starts.
+/// A job of Windows with this program in it, and so everything it starts from then on.
 struct Tree(OwnedHandle);
 
 impl Tree {
-    fn of(child: &Child) -> io::Result<Self> {
+    /// What is started is in the job from its first moment, and so is what it starts at once. Put there after its start,
+    /// it would have time to start something that stays outside.
+    fn join() -> io::Result<Self> {
         // SAFETY: a new job without a name; null stands for the usual rights.
         let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if job.is_null() {
@@ -233,13 +240,15 @@ impl Tree {
         }
         // SAFETY: new, and nothing else closes it.
         let job = unsafe { OwnedHandle::from_raw_handle(job) };
-        // The uninstaller takes longer to copy itself than this takes. Has it ended already, the job stays empty.
-        // SAFETY: both handles are open.
-        unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
+        // SAFETY: the job is open; the other handle stands for this process.
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(Self(job))
     }
 
-    fn is_empty(&self) -> bool {
+    /// Nothing but this program is left in it.
+    fn is_alone(&self) -> io::Result<bool> {
         let mut about = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         // SAFETY: fills the struct of the size given.
         let read = unsafe {
@@ -251,7 +260,10 @@ impl Tree {
                 ptr::null_mut(),
             )
         };
-        read == 0 || about.ActiveProcesses == 0
+        if read == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(about.ActiveProcesses <= 1)
     }
 }
 
@@ -302,6 +314,23 @@ pub fn show_file(file: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_outlives_its_parent_is_waited_for() {
+        let tree = Tree::join().unwrap();
+        // cmd ends at once and leaves ping behind, as the uninstaller leaves its copy.
+        Command::new("cmd")
+            .args(["/c", "start", "/b", "ping", "-n", "3", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!tree.is_alone().unwrap());
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !tree.is_alone().unwrap() {
+            assert!(std::time::Instant::now() < until, "it never ends");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
 
     #[test]
     fn the_lines_of_the_script_are_read() {
