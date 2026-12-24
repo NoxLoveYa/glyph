@@ -1,12 +1,15 @@
-//! Frames to a video: an MP4 with the sound of the source, or a GIF that loops.
+//! Frames to a video: an MP4 with the sound of the source, or a GIF that loops. A recording of a camera can't be made
+//! a second time, so it is written in a way that stays readable when cut off, and no failure removes it.
 
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Stdio};
 use std::sync::OnceLock;
+use std::time::SystemTime;
 
 use super::probe::sound_codec;
-use super::process::{Canceller, Process, ffmpeg, input, open};
+use super::process::{Canceller, Cancellers, Process, ffmpeg, input};
 use super::temporary::Temporary;
 use super::{MOST_PIXELS, UNSAVED_VIDEO};
 use crate::{Error, Frame};
@@ -15,14 +18,27 @@ use crate::{Error, Frame};
 const MOST_GIF_RATE: u32 = 50;
 
 /// What became of a finished movie.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Saved {
     /// With everything asked for.
     Whole,
     /// Saved, but without the sound asked for, which couldn't be added.
     Silent,
+    /// A recording with all its frames that couldn't be put at its path: where it is.
+    Elsewhere(PathBuf),
+    /// A recording whose writing failed before the end: where what was made until then is.
+    Cut(PathBuf),
     /// Not saved, because it was cancelled: nothing to tell a person.
     Cancelled,
+}
+
+/// The file the sound comes from, held open from the start: replaced by another, it is still the one.
+struct Sound {
+    file: File,
+    /// Its size and time then, which change when it is written over.
+    stamp: Option<(u64, SystemTime)>,
+    /// The second in it where the sound starts.
+    from: f64,
 }
 
 /// A video being written. Nothing is at its path until `finish`; dropping it before leaves nothing behind.
@@ -36,21 +52,43 @@ pub struct Movie {
     size: (u32, u32),
     rate: (u32, u32),
     frames: u64,
-    sound: Option<(PathBuf, f64)>,
+    sound: Option<Sound>,
     path: PathBuf,
     /// The MP4 without its sound, or the frames a GIF will be made from, kept without loss.
     made: Temporary,
     gif: bool,
+    recording: bool,
 }
 
 fn unsaved(detail: impl std::fmt::Display) -> Error {
     Error::new(UNSAVED_VIDEO, detail)
 }
 
+fn stamp(file: &File) -> Option<(u64, SystemTime)> {
+    let metadata = file.metadata().ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 impl Movie {
     /// A GIF if the path ends in `.gif`, else an MP4. `rate` is frames per second as a fraction. `sound` is the file
     /// whose sound an MP4 gets, and the second in it where that starts.
-    pub fn create(path: &Path, size: (u32, u32), rate: (u32, u32), sound: Option<(&Path, f64)>) -> Result<Self, Error> {
+    pub fn create(path: &Path, size: (u32, u32), rate: (u32, u32), sound: Option<(File, f64)>) -> Result<Self, Error> {
+        let sound = sound.map(|(file, from)| Sound { stamp: stamp(&file), file, from: from.max(0.0) });
+        Self::start(path, size, rate, sound, false)
+    }
+
+    /// The movie of a camera. Once a frame is in, `finish` keeps what there is, whatever fails.
+    pub fn record(path: &Path, size: (u32, u32), rate: (u32, u32)) -> Result<Self, Error> {
+        Self::start(path, size, rate, None, true)
+    }
+
+    fn start(
+        path: &Path,
+        size: (u32, u32),
+        rate: (u32, u32),
+        sound: Option<Sound>,
+        recording: bool,
+    ) -> Result<Self, Error> {
         let pixels = u64::from(size.0) * u64::from(size.1);
         if pixels == 0 || pixels > MOST_PIXELS || rate.0 == 0 || rate.1 == 0 {
             return Err(unsaved(format!("{}x{} at {}/{}", size.0, size.1, rate.0, rate.1)));
@@ -65,18 +103,30 @@ impl Movie {
             let slower = u64::from(rate.0) > u64::from(MOST_GIF_RATE) * u64::from(rate.1);
             let slow = if slower { format!("fps={MOST_GIF_RATE},") } else { String::new() };
             let graph = format!("[0:v]{slow}format=gbrp,split[kept][seen];[seen]palettegen[palette]");
-            command.args(["-filter_complex", &graph, "-map", "[kept]", "-c:v", "utvideo", "-f", "matroska", "-y"]);
-            command.arg(made.url()).args(["-map", "[palette]", "-frames:v", "1", "-c:v", "png"]);
+            command.args(["-filter_complex", &graph, "-map", "[kept]", "-c:v", "utvideo"]);
+            if recording {
+                // Every second is on the disk, not in FFmpeg.
+                command.args(["-cluster_time_limit", "1000", "-flush_packets", "1"]);
+            }
+            command.args(["-f", "matroska", "-y"]).arg(made.url());
+            command.args(["-map", "[palette]", "-frames:v", "1", "-c:v", "png"]);
             command.args(["-f", "image2pipe", "pipe:1"]).stdout(Stdio::piped());
         } else {
             command.args(["-vf", &to_yuv(size)]);
             command.args(encoder());
-            command.args(["-movflags", "+faststart", "-f", "mp4", "-y"]).arg(made.url()).stdout(Stdio::null());
+            if recording {
+                // In fragments of a second, each readable without what comes after it.
+                command.args(["-movflags", "+empty_moov+default_base_moof", "-frag_duration", "1000000"]);
+                command.args(["-flush_packets", "1"]);
+            } else {
+                command.args(["-movflags", "+faststart"]);
+            }
+            command.args(["-f", "mp4", "-y"]).arg(made.url()).stdout(Stdio::null());
         }
         command.stdin(Stdio::piped());
         let (process, pipe, palette) = Process::spawn(&mut command)?;
-        let sound = sound.map(|(source, from)| (source.to_owned(), from.max(0.0)));
-        Ok(Self { process, pipe, palette, size, rate, frames: 0, sound, path: path.to_owned(), made, gif })
+        let path = path.to_owned();
+        Ok(Self { process, pipe, palette, size, rate, frames: 0, sound, path, made, gif, recording })
     }
 
     /// For ending the movie from another thread: `finish` then saves nothing and says `Saved::Cancelled`.
@@ -115,13 +165,30 @@ impl Movie {
     }
 
     fn complete(mut self, canceller: &Canceller) -> Result<Saved, Error> {
-        let pipe = self.pipe.take().filter(|_| self.frames > 0);
-        drop(pipe.ok_or_else(|| unsaved("no frames, or writing had failed"))?);
+        let pipe = self.pipe.take();
+        let mut cut = pipe.is_none();
+        if self.frames == 0 || (cut && !self.recording) {
+            return Err(unsaved("no frames, or writing had failed"));
+        }
+        drop(pipe);
         let mut palette = Vec::new();
         if let Some(mut out) = self.palette.take() {
-            out.read_to_end(&mut palette).map_err(unsaved)?;
+            // A recording goes on: the palette can be made from its frames again.
+            if let Err(e) = out.read_to_end(&mut palette)
+                && !self.recording
+            {
+                return Err(unsaved(e));
+            }
         }
-        self.process.wait().map_err(unsaved)?;
+        if let Err(e) = self.process.wait() {
+            if !self.recording {
+                return Err(unsaved(e));
+            }
+            cut = true;
+        }
+        if self.recording {
+            return self.keep(if cut { &[] } else { &palette }, cut, canceller);
+        }
         let other = if self.gif { Some(self.draw_gif(&palette, canceller)?) } else { self.add_sound(canceller)? };
         if canceller.cancelled() {
             return Ok(Saved::Cancelled);
@@ -132,8 +199,48 @@ impl Movie {
         Ok(if silent { Saved::Silent } else { Saved::Whole })
     }
 
+    /// The end of a recording: from here on whatever fails, what there is of it stays in a file.
+    fn keep(self, palette: &[u8], cut: bool, canceller: &Canceller) -> Result<Saved, Error> {
+        if cut && !has_pictures(&self.made) {
+            return Err(unsaved("writing failed before a picture was on the disk"));
+        }
+        let done = if self.gif { self.draw_gif(palette, canceller) } else { self.remux(canceller) };
+        let (file, target, over) = match done {
+            Ok(done) => (done, self.path.clone(), true),
+            // What it was written to has all the pictures. Of a GIF that is a large video, not to be put over anything.
+            Err(_) if self.gif => (self.made, self.path.with_extension("mkv"), false),
+            Err(_) => (self.made, self.path.clone(), true),
+        };
+        let at = file.keep(&target, over);
+        Ok(match at {
+            at if cut => Saved::Cut(at),
+            at if at == self.path => Saved::Whole,
+            at => Saved::Elsewhere(at),
+        })
+    }
+
+    /// The MP4 in the usual layout, from the one in fragments that a recording is written as.
+    fn remux(&self, canceller: &Canceller) -> Result<Temporary, Error> {
+        let whole = Temporary::beside(&self.path).map_err(unsaved)?;
+        let mut command = ffmpeg();
+        command.args(["-protocol_whitelist", "file", "-f", "mp4", "-i"]).arg(self.made.url());
+        command.args(["-map", "0:v:0", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", "-y"]).arg(whole.url());
+        let (output, _) = canceller.run(&mut command, &[])?.ok_or_else(|| unsaved("cancelled"))?;
+        if !output.status.success() {
+            return Err(unsaved(format!("{}: {}", output.status, String::from_utf8_lossy(&output.stderr))));
+        }
+        Ok(whole)
+    }
+
     /// The GIF, from the kept frames and the palette of them all.
     fn draw_gif(&self, palette: &[u8], canceller: &Canceller) -> Result<Temporary, Error> {
+        let again;
+        let palette = if palette.is_empty() {
+            again = self.palette_again(canceller)?;
+            &again
+        } else {
+            palette
+        };
         let gif = Temporary::beside(&self.path).map_err(unsaved)?;
         let mut command = ffmpeg();
         command.args(["-protocol_whitelist", "file", "-f", "matroska", "-i"]).arg(self.made.url());
@@ -149,27 +256,47 @@ impl Movie {
         Ok(gif)
     }
 
+    /// The palette from the kept frames, for a recording whose FFmpeg ended before it gave one.
+    fn palette_again(&self, canceller: &Canceller) -> Result<Vec<u8>, Error> {
+        let palette = Temporary::beside(&self.path).map_err(unsaved)?;
+        let mut command = ffmpeg();
+        command.args(["-protocol_whitelist", "file", "-f", "matroska", "-i"]).arg(self.made.url());
+        command.args(["-vf", "palettegen", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-y"]);
+        command.arg(palette.url());
+        canceller.run(&mut command, &[])?.ok_or_else(|| unsaved("cancelled"))?;
+        std::fs::read(palette.path()).map_err(unsaved)
+    }
+
     /// The MP4 again with the sound in it. `None` where there is no sound to be had: the movie is then silent.
     fn add_sound(&self, canceller: &Canceller) -> Result<Option<Temporary>, Error> {
-        let Some((source, from)) = &self.sound else { return Ok(None) };
-        let Some(codec) = sound_codec(source, canceller) else { return Ok(None) };
+        let Some(sound) = &self.sound else { return Ok(None) };
+        // Every FFmpeg reads from the start: they share the place in the file.
+        let file = || {
+            let mut file = &sound.file;
+            file.seek(SeekFrom::Start(0)).ok()?;
+            file.try_clone().ok()
+        };
+        let Some(codec) = file().and_then(|file| sound_codec(file, canceller)) else { return Ok(None) };
         let seconds = self.frames as f64 * f64::from(self.rate.1) / f64::from(self.rate.0);
         // AAC and MP3 play everywhere and are copied; so would others be, but not every player knows them.
         let copy: &[&str] = &["-c:a", "copy"];
         let encode: &[&str] = &["-c:a", "aac", "-b:a", "192k"];
-        let ways = if matches!(codec.as_str(), "aac" | "mp3") { vec![copy, encode] } else { vec![encode] };
+        // Not from a place within: a copy takes sound from before it along, which not every player leaves out.
+        let as_it_is = sound.from == 0.0 && matches!(codec.as_str(), "aac" | "mp3");
+        let ways = if as_it_is { vec![copy, encode] } else { vec![encode] };
         for way in ways {
             let with = Temporary::beside(&self.path).map_err(unsaved)?;
-            let Ok(file) = open(source) else { break };
+            let Some(file) = file() else { break };
             let mut command = ffmpeg();
             command.args(["-protocol_whitelist", "file", "-f", "mp4", "-i"]).arg(self.made.url());
-            command.args(["-ss", &format!("{from:.6}"), "-t", &format!("{seconds:.6}")]);
+            command.args(["-ss", &format!("{:.6}", sound.from), "-t", &format!("{seconds:.6}")]);
             input(&mut command, file);
             command.args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"]).args(way);
             command.args(["-movflags", "+faststart", "-f", "mp4", "-y"]).arg(with.url());
             let Some((output, _)) = canceller.run(&mut command, &[])? else { break };
             if output.status.success() {
-                return Ok(Some(with));
+                // Written over in the meantime, it is not the sound of these pictures.
+                return Ok((stamp(&sound.file) == sound.stamp).then_some(with));
             }
             let log = String::from_utf8_lossy(&output.stderr);
             if log.contains("No space left") {
@@ -178,6 +305,15 @@ impl Movie {
         }
         Ok(None)
     }
+}
+
+/// Whether a file that was being written when something failed got as far as a picture.
+fn has_pictures(made: &Temporary) -> bool {
+    let mut command = ffmpeg();
+    command.args(["-protocol_whitelist", "file", "-i"]).arg(made.url()).stdin(Stdio::null());
+    command.args(["-map", "0:v:0", "-c", "copy", "-frames:v", "1", "-f", "framecrc", "pipe:1"]);
+    let output = Cancellers::default().output(&mut command);
+    output.is_ok_and(|output| String::from_utf8_lossy(&output.stdout).lines().any(|line| line.starts_with("0,")))
 }
 
 /// RGB to what every player takes, said to be BT.709 so that colours stay. An odd side gets one more line, a copy of
@@ -213,6 +349,7 @@ fn encoder() -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::process::open;
     use crate::media::testing::Folder;
     use crate::media::{Media, Video, probe, read_picture};
 
@@ -261,7 +398,7 @@ mod tests {
         let size = (65, 49);
         for source in sources {
             let path = folder.0.join("out %d.mp4");
-            let mut movie = Movie::create(&path, size, (25, 1), Some((&source, 0.5))).unwrap();
+            let mut movie = Movie::create(&path, size, (25, 1), Some((File::open(&source).unwrap(), 0.5))).unwrap();
             for number in 0..30 {
                 movie.write(&flat(number, size)).unwrap();
             }
@@ -272,16 +409,108 @@ mod tests {
         }
         assert_eq!(folder.names(), ["aac.m4a", "out %d.mp4", "vorbis.ogg"]);
 
-        // A source without sound, and one that is no file of any kind, still give a movie.
+        // A source that is no file of any kind, and one that is written over in the meantime, still give a movie.
         std::fs::write(folder.0.join("broken"), b"not sound").unwrap();
-        for source in [folder.0.join("out %d.mp4.none"), folder.0.join("broken")] {
+        for (source, written_over) in [("broken", false), ("aac.m4a", true)] {
+            let source = folder.0.join(source);
             let path = folder.0.join("silent.mp4");
-            let mut movie = Movie::create(&path, (64, 48), (25, 1), Some((&source, 0.0))).unwrap();
+            let sound = (File::open(&source).unwrap(), 0.0);
+            let mut movie = Movie::create(&path, (64, 48), (25, 1), Some(sound)).unwrap();
             movie.write(&flat(0, (64, 48))).unwrap();
+            if written_over {
+                File::options().append(true).open(&source).unwrap().write_all(b"other").unwrap();
+            }
             assert_eq!(movie.finish().unwrap(), Saved::Silent);
             assert_eq!(read_picture(&path, 100).unwrap().width, 64);
             assert_eq!(sound_seconds(&path), 0.0);
         }
+    }
+
+    /// The second the first loud sample is at.
+    fn beep(path: &Path, options: &[&str]) -> f64 {
+        let mut command = ffmpeg();
+        command.args(options).arg("-i").arg(path);
+        command.args(["-map", "0:a:0", "-ac", "1", "-ar", "48000", "-af", "aresample=first_pts=0"]);
+        let samples = command.args(["-f", "s16le", "pipe:1"]).output().unwrap().stdout;
+        let loud = |sample: &[u8; 2]| i16::from_le_bytes(*sample).unsigned_abs() > 3000;
+        samples.as_chunks().0.iter().position(loud).expect("a beep") as f64 / 48000.0
+    }
+
+    #[test]
+    fn sound_and_pictures_of_a_marked_part_stay_together() {
+        let folder = Folder::new("together");
+        // A flash and a beep, both two seconds in. The mark at 1.5 s is on a frame, not on a packet of the sound.
+        let flash = "color=black:s=64x48:r=30:d=4,drawbox=enable='between(t,2,2.1)':color=white:t=fill";
+        let loud = "aevalsrc='if(between(t,2,2.1),0.8*sin(2*PI*1000*t),0)':s=48000:d=4";
+        for (name, codec) in [("aac.mp4", "aac"), ("vorbis.mkv", "libvorbis")] {
+            let inputs = ["-f", "lavfi", "-i", flash, "-f", "lavfi", "-i", loud, "-pix_fmt", "yuv420p"];
+            let source = folder.make(name, &[&inputs[..], &["-c:v", "libx264", "-g", "90", "-c:a", codec]].concat());
+            let Media::Video(clip) = probe(&source).unwrap() else { panic!("a video") };
+            let mut video = Video::open(&clip, 1.5, 64).unwrap();
+            let mut frame = Frame::default();
+            let from = video.read(&mut frame).unwrap().unwrap();
+            let path = folder.0.join("part.mp4");
+            let sound = (File::open(&source).unwrap(), from);
+            let mut movie = Movie::create(&path, (64, 48), clip.rate, Some(sound)).unwrap();
+            movie.write(&frame).unwrap();
+            while video.read(&mut frame).unwrap().is_some() {
+                movie.write(&frame).unwrap();
+            }
+            assert_eq!(movie.finish().unwrap(), Saved::Whole);
+
+            let Media::Video(part) = probe(&path).unwrap() else { panic!("a video") };
+            let mut video = Video::open(&part, 0.0, 64).unwrap();
+            let flashed = loop {
+                let seconds = video.read(&mut frame).unwrap().expect("a flash");
+                if frame.rgba[0] > 128 {
+                    break seconds;
+                }
+            };
+            assert!((flashed - 0.5).abs() < 0.001, "{name}: {flashed}");
+            // Also for a player that does not leave out what a file says it should.
+            for options in [&[][..], &["-ignore_editlist", "1"]] {
+                let beeped = beep(&path, options);
+                assert!((beeped - flashed).abs() < 0.025, "{name} {options:?}: beep at {beeped}, flash at {flashed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_recording_that_cannot_take_its_place_is_kept_beside_it() {
+        let folder = Folder::new("in-the-way");
+        let path = folder.0.join("out.mp4");
+        std::fs::create_dir(&path).unwrap();
+        let mut movie = Movie::record(&path, (64, 48), (25, 1)).unwrap();
+        for number in 0..30 {
+            movie.write(&flat(number, (64, 48))).unwrap();
+        }
+        let beside = folder.0.join("out 2.mp4");
+        assert_eq!(movie.finish().unwrap(), Saved::Elsewhere(beside.clone()));
+        assert_eq!(check_colours(&beside, (64, 48)), 30);
+        assert_eq!(folder.names(), ["out 2.mp4", "out.mp4"]);
+    }
+
+    #[test]
+    fn a_recording_whose_ffmpeg_ends_keeps_what_there_was() {
+        let folder = Folder::new("cut-off");
+        let size = (160, 120);
+        for name in ["cut.mp4", "cut.gif"] {
+            let path = folder.0.join(name);
+            std::fs::write(&path, b"old").unwrap();
+            let mut movie = Movie::record(&path, size, (25, 1)).unwrap();
+            for number in 0..400 {
+                movie.write(&flat(number, size)).unwrap();
+            }
+            // Not a cancel: as if it had ended by itself.
+            let ffmpeg = movie.canceller();
+            ffmpeg.child().kill().unwrap();
+            ffmpeg.child().wait().unwrap();
+            assert!(movie.write(&flat(0, size)).is_err());
+            assert_eq!(movie.finish().unwrap(), Saved::Cut(path.clone()), "{name}");
+            let count = check_colours(&path, size);
+            assert!((100..=400).contains(&count), "{name}: {count}");
+        }
+        assert_eq!(folder.names(), ["cut.gif", "cut.mp4"]);
     }
 
     #[test]
@@ -337,7 +566,8 @@ mod tests {
         for (name, later) in [("old.mp4", 2), ("old.gif", 1)] {
             for stage in 0..=later {
                 let path = folder.0.join(name);
-                let mut movie = Movie::create(&path, (64, 48), (25, 1), Some((&sound, 0.0))).unwrap();
+                let part = (File::open(&sound).unwrap(), 0.0);
+                let mut movie = Movie::create(&path, (64, 48), (25, 1), Some(part)).unwrap();
                 movie.write(&flat(0, (64, 48))).unwrap();
                 let canceller = movie.canceller();
                 if stage == 0 {

@@ -233,9 +233,24 @@ export component Adjust inherits Side {
                     enabled: !Studio.recording;
                     clicked => { Studio.start-crop(); }
                 }
-                Tool { icon: Glyphs.turn-left; tip: "Turn left"; clicked => { Studio.turn(0); } }
-                Tool { icon: Glyphs.turn-right; tip: "Turn right"; clicked => { Studio.turn(1); } }
-                Tool { icon: Glyphs.flip; tip: "Flip left and right"; clicked => { Studio.turn(2); } }
+                Tool {
+                    icon: Glyphs.turn-left;
+                    tip: Studio.recording ? "Not while it records" : "Turn left";
+                    enabled: !Studio.recording;
+                    clicked => { Studio.turn(0); }
+                }
+                Tool {
+                    icon: Glyphs.turn-right;
+                    tip: Studio.recording ? "Not while it records" : "Turn right";
+                    enabled: !Studio.recording;
+                    clicked => { Studio.turn(1); }
+                }
+                Tool {
+                    icon: Glyphs.flip;
+                    tip: Studio.recording ? "Not while it records" : "Flip left and right";
+                    enabled: !Studio.recording;
+                    clicked => { Studio.turn(2); }
+                }
             }
         }
     }

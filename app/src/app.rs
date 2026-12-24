@@ -14,7 +14,7 @@ use engine::{
     Error, Frame,
     grid::Grid,
     look::{Font, Ink, Look, Style},
-    media::{Media, Program, Video, program, read_picture},
+    media::{Cancellers, Media, Program, Video, program, read_picture, read_picture_with},
     palettes::PALETTES,
 };
 use slint::{
@@ -107,6 +107,8 @@ struct State {
     /// Pictures opened so far: only the last one may still be shown. And the one that is.
     opened: u64,
     shown: u64,
+    /// What the last one runs, while it is being opened.
+    pending: Cancellers,
     moving: Moving,
     /// Has no folder if it was pasted.
     file: PathBuf,
@@ -173,6 +175,7 @@ impl App {
                 pressed: None,
                 opened: 0,
                 shown: 0,
+                pending: Cancellers::default(),
                 moving: Moving::default(),
                 file: PathBuf::new(),
                 cell: None,
@@ -223,7 +226,7 @@ impl App {
     pub fn open(self: &Arc<Self>, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
         let shown = name(&path);
-        self.read(&shown, move || look_at(path));
+        self.read(&shown, move |cancel| look_at(path, cancel));
     }
 
     pub fn open_recent(self: &Arc<Self>, i: usize) {
@@ -236,14 +239,14 @@ impl App {
 
     /// A picture on the clipboard, or a file that was copied.
     pub fn paste(self: &Arc<Self>) {
-        self.read("the pasted picture", || {
+        self.read("the pasted picture", |cancel| {
             let nothing = |e: arboard::Error| Error {
                 message: "There is no picture to paste. Copy a picture or its file first.",
                 detail: e.to_string(),
             };
             let mut clipboard = arboard::Clipboard::new().map_err(nothing)?;
             if let Some(path) = clipboard.get().file_list().ok().and_then(|files| files.into_iter().next()) {
-                return look_at(path);
+                return look_at(path, cancel);
             }
             let picture = clipboard.get_image().map_err(nothing)?;
             let mut rgba = picture.bytes.into_owned();
@@ -256,20 +259,22 @@ impl App {
         });
     }
 
-    fn read(self: &Arc<Self>, shown: &str, read: impl FnOnce() -> Result<(PathBuf, Found), Error> + Send + 'static) {
-        let ticket = {
-            let mut state = self.state();
-            state.opened += 1;
-            state.opened
-        };
+    fn read(
+        self: &Arc<Self>,
+        shown: &str,
+        read: impl FnOnce(&Cancellers) -> Result<(PathBuf, Found), Error> + Send + 'static,
+    ) {
+        let (ticket, cancel) = self.give_up_opening();
         self.with(|studio| studio.set_opening(shown.into()));
         let app = self.clone();
         std::thread::spawn(move || {
-            let read = read();
+            let read = read(&cancel);
             let _ = slint::invoke_from_event_loop(move || {
                 if app.state().opened != ticket {
                     return;
                 }
+                // It is what is shown from now on: opening something else must not end it.
+                app.state().pending = Cancellers::default();
                 app.with(|studio| studio.set_opening(SharedString::new()));
                 match read {
                     Ok((_, Found::Cameras(lenses))) => app.choose_camera(lenses),
@@ -278,6 +283,21 @@ impl App {
                 }
             });
         });
+    }
+
+    /// What is still being opened is not wanted any more, and no camera is to come on for it. The number and the
+    /// canceller of what may be opened in its place.
+    fn give_up_opening(&self) -> (u64, Cancellers) {
+        let cancel = Cancellers::default();
+        let (ticket, before) = {
+            let mut state = self.state();
+            state.opened += 1;
+            (state.opened, std::mem::replace(&mut state.pending, cancel.clone()))
+        };
+        // Not under the lock: it waits for FFmpeg to end.
+        before.cancel();
+        self.with(|studio| studio.set_opening(SharedString::new()));
+        (ticket, cancel)
     }
 
     fn show_found(self: &Arc<Self>, id: u64, path: PathBuf, mut found: Found) {
@@ -297,7 +317,7 @@ impl App {
             Found::Cameras(_) => return,
         };
         self.state().shown = id;
-        self.send(Command::Open(Opened { id, frame, seconds: 0.0, size, turn }));
+        self.send(Command::Open(Opened { id, frame: Arc::new(frame), seconds: 0.0, size, turn }));
         let kind = self.set_moving(id, found);
         self.with(|studio| {
             studio.set_kind(kind);

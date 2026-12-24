@@ -37,6 +37,11 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 
 ```rust
 // media
+pub struct Cancellers;                                  // Clone + Default: every FFmpeg of one piece of work
+impl Cancellers { pub fn cancel(&self);                 // ends them all, and none is started after
+                  pub fn cancelled(&self) -> bool;
+                  pub fn add(&self, canceller: Canceller); }
+
 pub fn read_picture(path: &Path, most: u32) -> Result<Frame, Error>;   // longest side at most `most`, upright
 pub fn write_png(path: &Path, frame: &Frame) -> Result<(), Error>;
 pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()>;        // beside, then renamed over what is there
@@ -45,6 +50,7 @@ pub enum Program { Beside, Installed }                  // the FFmpeg next to th
 pub fn program() -> Option<Program>;                    // starts it to be sure, so not on the UI thread
 
 pub fn probe(path: &Path) -> Result<Media, Error>;       // by content; a file with one frame is a Picture
+                                                        // `probe_with`, `read_picture_with`: with a `&Cancellers`
 pub enum Media { Picture, Video(Clip) }                 // animated GIF, PNG and WebP are videos
 pub struct Clip { pub width: u32, pub height: u32,      // upright, in square pixels
                   pub rate: (u32, u32),                 // frames per second as a fraction, 1..=60
@@ -52,21 +58,28 @@ pub struct Clip { pub width: u32, pub height: u32,      // upright, in square pi
 
 pub struct Video;                                       // drop ends FFmpeg
 impl Video { pub fn open(clip: &Clip, from_seconds: f64, most: u32) -> Result<Self, Error>;
-             pub fn camera(camera: &Camera, most: u32) -> Result<Self, Error>;
+             pub fn camera(camera: &Camera, most: u32, cancel: &Cancellers) -> Result<Self, Error>;
              pub fn read(&mut self, frame: &mut Frame) -> Result<Option<f64>, Error>;   // seconds; reuses the memory
+             pub fn first(&mut self, frame: &mut Frame) -> Result<f64, Error>;  // of a source just opened: none is an error
              pub fn canceller(&self) -> Canceller; }
 impl Canceller { pub fn cancel(&self);                  // Clone + Send; a waiting `read` gives None
                  pub fn cancelled(&self) -> bool; }
 pub struct Camera { pub name: String, /* private: id */ }
-pub fn cameras() -> Result<Vec<Camera>, Error>;          // none is an empty list
+impl Camera { pub fn id(&self) -> &str; }               // two of a name differ in it
+pub fn cameras(cancel: &Cancellers) -> Result<Vec<Camera>, Error>;      // none is an empty list
 
 pub struct Movie;                                       // nothing at `path` until `finish`; drop gives up
 impl Movie { pub fn create(path: &Path, size: (u32, u32), rate: (u32, u32),
-                           sound: Option<(&Path, f64)>) -> Result<Self, Error>;         // `.gif`: GIF, else MP4
+                           sound: Option<(File, f64)>) -> Result<Self, Error>;          // `.gif`: GIF, else MP4
+             pub fn record(path: &Path, size: (u32, u32), rate: (u32, u32)) -> Result<Self, Error>;  // of a camera
              pub fn write(&mut self, frame: &Frame) -> Result<(), Error>;
              pub fn finish(self) -> Result<Saved, Error>;
              pub fn canceller(&self) -> Canceller; }
-pub enum Saved { Whole, Silent, Cancelled }             // Silent: saved, the sound asked for couldn't be added
+pub enum Saved { Whole,
+                 Silent,                                // saved, the sound asked for couldn't be added
+                 Elsewhere(PathBuf),                    // a recording that couldn't be put at its path
+                 Cut(PathBuf),                          // a recording that ends where writing failed
+                 Cancelled }
 
 // look
 pub struct Look { /* ... */ pub dithering: f32,         // 0..=1, 0.8 unless set
@@ -193,8 +206,15 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
   saved from the same size: the same pixels give the same characters. Its grid comes from its own size.
 - All renderers share the one device Slint gives; several made side by side can hang while the drivers load. That goes for
   tests too.
-- A camera is only switched on by a click, and off when anything else opens. A recording is never lost: whatever ends it,
-  it is saved. It keeps the size it started with, whatever happens to the look.
+- A camera is only switched on by a click, and off when anything else opens. What is still being opened has a
+  `Cancellers`, cancelled when something else is opened and on close: after that no camera is switched on for it. A camera
+  that sends nothing for 15 s is given up on.
+- A camera is chosen and remembered by its id; two of one name are shown as "name" and "name (2)".
+- A recording is never lost: whatever ends it, it is saved, and it can't be cancelled. It keeps the size, crop and turn it
+  started with; the look may change until it is stopped. A look that can't be drawn is passed over.
+- A recording is written so that what is on the disk can be read when cut off (MP4 in fragments of a second; a GIF's
+  frames in Matroska), and made into the usual file at the end. If that fails or the path can't be written, what there is
+  stays: at the path, beside it under a free name, or in the videos folder.
 - `GLYPH_CAMERA` gives debug builds video files for cameras, with a `;` between them. Tests never open a real one.
 - What the user made is never lost: files are written beside and renamed, exports too; one that can't be parsed is renamed
   to `.bak` (then `.1.bak`) and said; one that can't be opened is not written. A new field needs a default
@@ -215,7 +235,10 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - Files other people made are untrusted: sizes are checked before memory is taken, a name is an argument, never a shell line.
   FFmpeg gets them as an open file with `-protocol_whitelist fd`; only Glyph's own temporary files go by name, as `file:`.
 - `Video::open` starts with the frame on show at `from_seconds`, or with the first one where the pictures start later. The
-  time of the first frame read is what `Movie::create` wants for the sound.
+  time of the first frame read is what `Movie::create` wants for the sound. A marked part whose first picture comes at or
+  after its end has no pictures.
+- Sound is copied only from the start of a file; from a mark it is encoded again, as a copy keeps sound from before it.
+  The file it comes from is held open from the start, and written over meanwhile the video is saved without sound.
 - `probe`, `cameras`, `open`, `read`, `write` and `finish` wait for FFmpeg; `finish` of a long GIF takes a while.
 - A cancelled `Movie` is no error: `write` drops the frame (ask `cancelled` whether to go on), `finish` says
   `Saved::Cancelled` and the file at the path stays as it was.

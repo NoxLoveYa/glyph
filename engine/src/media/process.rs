@@ -120,6 +120,91 @@ impl Canceller {
     pub(super) fn child(&self) -> MutexGuard<'_, Child> {
         self.0.child.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn new(child: Child) -> Self {
+        Self(Arc::new(Shared {
+            cancelled: AtomicBool::new(false),
+            child: Mutex::new(child),
+            #[cfg(test)]
+            stop_at: AtomicU32::new(0),
+        }))
+    }
+}
+
+/// Every FFmpeg of one piece of work, so that giving it up ends them all, and starts none that had yet to be.
+#[derive(Clone, Default)]
+pub struct Cancellers(Arc<Mutex<(bool, Vec<Canceller>)>>);
+
+impl Cancellers {
+    pub fn cancel(&self) {
+        let mut all = self.all();
+        all.0 = true;
+        all.1.drain(..).for_each(|canceller| canceller.cancel());
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.all().0
+    }
+
+    /// Takes in one that runs already.
+    pub fn add(&self, canceller: Canceller) {
+        let mut all = self.all();
+        if all.0 {
+            canceller.cancel();
+        } else {
+            all.1.push(canceller);
+        }
+    }
+
+    /// `Process::spawn`, but nothing is started after a cancel. Under one lock, so that none comes in between.
+    pub(super) fn spawn(
+        &self,
+        command: &mut Command,
+    ) -> Result<(Process, Option<ChildStdin>, Option<ChildStdout>), Error> {
+        let mut all = self.all();
+        if all.0 {
+            return Err(given_up());
+        }
+        let spawned = Process::spawn(command)?;
+        all.1.push(spawned.0.canceller());
+        Ok(spawned)
+    }
+
+    /// `Command::output`, which a cancel ends. All that FFmpeg says is kept.
+    pub(super) fn output(&self, command: &mut Command) -> Result<Output, Error> {
+        let (canceller, mut stdout, mut stderr) = {
+            let mut all = self.all();
+            if all.0 {
+                return Err(given_up());
+            }
+            let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(spawn_error)?;
+            let stdout = child.stdout.take().expect("stdout is piped");
+            let stderr = child.stderr.take().expect("stderr is piped");
+            let canceller = Canceller::new(child);
+            all.1.push(canceller.clone());
+            (canceller, stdout, stderr)
+        };
+        // Both at once: FFmpeg may fill the one while the other is waited for.
+        let said = std::thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = stderr.read_to_end(&mut said);
+            said
+        });
+        let mut made = Vec::new();
+        let _ = stdout.read_to_end(&mut made);
+        let said = said.join().unwrap_or_default();
+        let status = canceller.child().wait().map_err(|e| Error::new(NOT_STARTED, e))?;
+        Ok(Output { status, stdout: made, stderr: said })
+    }
+
+    fn all(&self) -> MutexGuard<'_, (bool, Vec<Canceller>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What was asked for is not wanted any more: nobody is told.
+fn given_up() -> Error {
+    Error::new(NOT_STARTED, "given up on")
 }
 
 /// A running FFmpeg whose complaints are collected, so that it never waits for them to be read. Dropping it ends it.
@@ -133,12 +218,7 @@ impl Process {
         let mut child = command.stderr(Stdio::piped()).spawn().map_err(spawn_error)?;
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let stderr = child.stderr.take().expect("stderr is piped");
-        let canceller = Canceller(Arc::new(Shared {
-            cancelled: AtomicBool::new(false),
-            child: Mutex::new(child),
-            #[cfg(test)]
-            stop_at: AtomicU32::new(0),
-        }));
+        let canceller = Canceller::new(child);
         let log = Some(std::thread::spawn(move || tail(stderr)));
         Ok((Self { canceller, log }, stdin, stdout))
     }

@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::sync_channel;
 
-use engine::media::{Clip, Saved, cameras, probe};
+use engine::media::{Clip, Saved, cameras, probe, probe_with};
 
 use super::*;
 use crate::{
@@ -40,12 +40,12 @@ pub enum Found {
 }
 
 /// Reads a file by what is in it.
-pub fn look_at(path: PathBuf) -> Result<(PathBuf, Found), Error> {
-    let found = match probe(&path)? {
-        Media::Picture => Found::Picture(read_picture(&path, MOST)?),
+pub fn look_at(path: PathBuf, cancel: &Cancellers) -> Result<(PathBuf, Found), Error> {
+    let found = match probe_with(&path, cancel)? {
+        Media::Picture => Found::Picture(read_picture_with(&path, MOST, cancel)?),
         Media::Video(clip) => {
             let most = play::most(clip.width.max(clip.height), clip.width, 0);
-            let (reel, frame) = Reel::open(clip, most)?;
+            let (reel, frame) = Reel::open(clip, most, cancel)?;
             Found::Video(reel, frame)
         }
     };
@@ -58,21 +58,26 @@ pub fn card(path: &Path) -> Result<(Frame, String), Error> {
     // The first frames are often black.
     let at = clip.duration.unwrap_or(0.0) / 10.0;
     let mut frame = Frame::default();
-    Video::open(&clip, at, RECENT_SIDE)?.read(&mut frame)?;
+    Video::open(&clip, at, RECENT_SIDE)?.first(&mut frame)?;
     let length = clip.duration.map_or("Video".into(), |seconds| play::time(seconds, seconds.max(60.0)));
     Ok((frame, length))
 }
 
-fn lenses() -> Result<Vec<Lens>, Error> {
+fn lenses(cancel: &Cancellers) -> Result<Vec<Lens>, Error> {
     #[cfg(debug_assertions)]
     if let Ok(files) = std::env::var("GLYPH_CAMERA") {
-        let lens = |file: &str| match probe(Path::new(file)) {
-            Ok(Media::Video(clip)) => Some(Lens::File(name(Path::new(file)).into(), clip)),
+        let lens = |file: &str| match probe_with(Path::new(file), cancel) {
+            Ok(Media::Video(clip)) => Some(Lens::File(file.into(), clip)),
             _ => None,
         };
         return Ok(files.split(';').filter_map(lens).collect());
     }
-    Ok(cameras()?.into_iter().map(Lens::Camera).collect())
+    Ok(cameras(cancel)?.into_iter().map(Lens::Camera).collect())
+}
+
+/// What each is called, where one is to be told from another.
+fn labels(lenses: &[Lens]) -> Vec<String> {
+    play::labels(&lenses.iter().map(Lens::name).collect::<Vec<_>>())
 }
 
 impl App {
@@ -116,13 +121,13 @@ impl App {
             }
             Found::Camera(lenses, lens, live, _) => {
                 state.moving.player = Some(Player::live(live, slot, ready, tell));
-                state.left.camera = Some(lens.name().into());
-                let row = |other: &Lens| MenuRow {
-                    text: other.name().into(),
-                    checked: other.name() == lens.name(),
+                state.left.camera = Some(lens.id().into());
+                let row = |(other, label): (&Lens, String)| MenuRow {
+                    text: label.into(),
+                    checked: other.id() == lens.id(),
                     ..Default::default()
                 };
-                let rows: Vec<MenuRow> = lenses.iter().map(row).collect();
+                let rows: Vec<MenuRow> = lenses.iter().zip(labels(&lenses)).map(row).collect();
                 (state.moving.lens, state.moving.lenses) = (Some(lens), lenses);
                 drop(state);
                 self.with(|studio| studio.set_cameras(ModelRc::new(VecModel::from(rows))));
@@ -273,12 +278,13 @@ impl App {
         if on {
             return;
         }
-        self.read("the camera", move || {
-            let lenses = lenses()?;
-            let known = lenses.iter().find(|lens| Some(lens.name()) == last.as_deref());
-            match (known, lenses.as_slice()) {
-                (Some(lens), _) | (None, [lens]) => switch_on(&lenses, lens),
-                (None, []) => Err(Error {
+        self.read("the camera", move |cancel| {
+            let lenses = lenses(cancel)?;
+            let named: Vec<_> = lenses.iter().map(|lens| (lens.id(), lens.name())).collect();
+            match (last.and_then(|last| play::known(&named, &last)), lenses.len()) {
+                (Some(i), _) => switch_on(&lenses, i, cancel),
+                (None, 1) => switch_on(&lenses, 0, cancel),
+                (None, 0) => Err(Error {
                     message: "There is no camera. Plug one in, then try again.",
                     detail: "none is listed".into(),
                 }),
@@ -288,7 +294,7 @@ impl App {
     }
 
     pub(super) fn choose_camera(&self, lenses: Vec<Lens>) {
-        let names = lenses.iter().map(|lens| MenuRow { text: lens.name().into(), ..Default::default() });
+        let names = labels(&lenses).into_iter().map(|label| MenuRow { text: label.into(), ..Default::default() });
         self.with(|studio| {
             studio.set_cameras(ModelRc::new(names.collect::<VecModel<_>>()));
             studio.set_choosing(true);
@@ -299,10 +305,13 @@ impl App {
     pub fn pick_camera(self: &Arc<Self>, i: usize) {
         let (lenses, on) = {
             let state = self.state();
-            (state.moving.lenses.clone(), state.moving.lens.as_ref().map(|lens| lens.name().to_owned()))
+            (state.moving.lenses.clone(), state.moving.lens.as_ref().map(|lens| lens.id().to_owned()))
         };
-        let Some(lens) = lenses.get(i).filter(|lens| Some(lens.name()) != on.as_deref()).cloned() else { return };
-        self.read(lens.name().to_owned().as_str(), move || switch_on(&lenses, &lens));
+        if lenses.get(i).is_none_or(|lens| Some(lens.id()) == on.as_deref()) {
+            return;
+        }
+        let label = labels(&lenses).swap_remove(i);
+        self.read(&label, move |cancel| switch_on(&lenses, i, cancel));
     }
 
     /// The frame that is shown becomes a picture, and the camera goes off.
@@ -380,12 +389,15 @@ impl App {
         self.with(|studio| {
             studio.set_recording(recording);
             studio.set_saving(!recording);
+            studio.set_saving_recording(recording);
         });
         Some(job)
     }
 
     pub fn stop_recording(&self) {
-        let Some(true) = self.state().moving.job.as_ref().map(|job| job.recording) else { return };
+        let Some(job) = self.state().moving.job.clone().filter(|job| job.recording) else { return };
+        // First of all: what is looked at from here on is not part of it.
+        job.stop();
         self.player(|player| player.set(|wanted| wanted.recorder = None));
         self.with(|studio| {
             studio.set_recording(false);
@@ -394,10 +406,10 @@ impl App {
         self.progress(&Progress::Finishing);
     }
 
-    /// Gives up on what is being saved.
+    /// Gives up on what is being saved. Not on a recording: it can't be made again.
     pub fn cancel_job(&self) {
         // Not under the lock: it waits for FFmpeg to end.
-        let job = self.state().moving.job.clone();
+        let job = self.state().moving.job.clone().filter(|job| !job.recording);
         if let Some(job) = job {
             job.cancel();
         }
@@ -437,6 +449,15 @@ impl App {
             Ok(Saved::Whole) => format!("Saved {}", name(&path)),
             Ok(Saved::Silent) => format!("Saved {}, but without its sound", name(&path)),
             Ok(Saved::Cancelled) => String::new(),
+            // Where it is has to be read: the window stays, also if it was to close.
+            Ok(Saved::Elsewhere(at)) => {
+                let text = format!("Glyph couldn't write {}. The recording is at {}.", name(&path), at.display());
+                return kit(|kit| kit.error_with(&text, "Show in folder", move || show_in_folder(&at)));
+            }
+            Ok(Saved::Cut(at)) => {
+                let text = format!("The recording broke off. What was saved of it is at {}.", at.display());
+                return kit(|kit| kit.error_with(&text, "Show in folder", move || show_in_folder(&at)));
+            }
             Err(e) => return fail(&e),
         };
         if closing {
@@ -487,12 +508,14 @@ impl App {
             self.state().moving.closing = true;
             return false;
         }
+        self.give_up_opening();
         self.close_moving();
         true
     }
 
     /// A recording is saved before the window closes; a video that is being saved is given up on.
     pub fn close_anyway(&self) {
+        self.give_up_opening();
         let Some(job) = self.state().moving.job.clone() else { return self.close_window() };
         self.state().moving.closing = true;
         if job.recording {
@@ -508,6 +531,7 @@ impl App {
             self.state().moving.closing = true;
             return;
         }
+        self.give_up_opening();
         self.close_moving();
         self.save();
         if let Some(window) = self.window.upgrade() {
@@ -516,9 +540,10 @@ impl App {
     }
 }
 
-fn switch_on(lenses: &[Lens], lens: &Lens) -> Result<(PathBuf, Found), Error> {
-    let (live, frame) = Live::open(lens, CAMERA_SIDE)?;
-    Ok((lens.name().into(), Found::Camera(lenses.to_vec(), lens.clone(), live, frame)))
+fn switch_on(lenses: &[Lens], i: usize, cancel: &Cancellers) -> Result<(PathBuf, Found), Error> {
+    let lens = &lenses[i];
+    let (live, frame) = Live::open(lens, CAMERA_SIDE, cancel)?;
+    Ok((labels(lenses).swap_remove(i).into(), Found::Camera(lenses.to_vec(), lens.clone(), live, frame)))
 }
 
 fn time_left(left: Duration) -> String {

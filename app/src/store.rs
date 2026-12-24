@@ -32,7 +32,7 @@ pub struct Left {
     pub window: Option<Place>,
     /// Videos stop at their end instead of starting again.
     pub play_once: bool,
-    /// The name of the camera used last.
+    /// The id of the camera used last. Settings from before have its name.
     pub camera: Option<String>,
     pub export: Choices,
 }
