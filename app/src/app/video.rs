@@ -200,7 +200,10 @@ impl App {
 
     pub fn set_looping(&self, looping: bool) {
         self.player(|player| player.set(|wanted| wanted.looping = looping));
-        self.state().left.play_once = !looping;
+        {
+            let mut state = self.state();
+            (state.left.play_once, state.looping_chosen) = (!looping, true);
+        }
         self.with(|studio| studio.set_looping(looping));
         self.save_soon();
     }
@@ -537,7 +540,7 @@ impl App {
         }
         self.give_up_opening();
         self.close_moving();
-        self.save();
+        self.save(true);
         if let Some(window) = self.window.upgrade() {
             let _ = window.hide();
         }

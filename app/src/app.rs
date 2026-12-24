@@ -80,6 +80,12 @@ struct State {
     shut: bool,
     /// Another window held them at the start: the first save that gets them reads them too.
     unread: bool,
+    /// Where the window opened, noted while the stored place was not read.
+    opened_at: Option<Place>,
+    /// The stored place was read late and the window has not got it yet.
+    unplaced: bool,
+    /// Whether videos loop was chosen in this window.
+    looping_chosen: bool,
     /// The last save failed, which was said.
     unsaved: bool,
     save_due: bool,
@@ -88,6 +94,10 @@ struct State {
     size: (u32, u32),
     /// The user's own come first.
     looks: Vec<Named>,
+    /// Their file could not be read at the start: it is read again with the settings.
+    looks_unread: bool,
+    /// The id of the look the dialog for a name is open for; 0 for a new one.
+    renaming: u64,
     /// The size of their cards in pixels.
     card: (u32, u32),
     /// No control keeps it.
@@ -156,7 +166,9 @@ impl App {
             shut = !unread;
             Left::default()
         });
-        let own: Vec<Named> = read(folder.as_deref(), LOOKS, "looks").unwrap_or_default();
+        let own = read::<Vec<Named>>(folder.as_deref(), LOOKS, "looks");
+        let looks_unread = own.is_err();
+        let own = own.unwrap_or_default();
         let app = Arc::new(Self {
             window: window.as_weak(),
             commands,
@@ -164,6 +176,11 @@ impl App {
                 folder,
                 shut,
                 unread,
+                opened_at: None,
+                unplaced: false,
+                looping_chosen: false,
+                looks_unread,
+                renaming: 0,
                 unsaved: false,
                 save_due: false,
                 history: History::new(left.settings.clone()),
@@ -614,11 +631,19 @@ impl App {
         self.settled("");
     }
 
-    /// Saves everything that is set now as a look, or gives the look on card `i` this name.
-    pub fn name_look(&self, i: usize, name: &str) {
+    /// The dialog for a name opens for the look on card `i`, if there is one, else for a new look. The cards may be
+    /// others by the time it is confirmed.
+    pub fn ask_name(&self, i: usize) {
+        let mut state = self.state();
+        state.renaming = state.looks.get(i).map_or(0, |look| look.id);
+    }
+
+    /// Saves everything that is set now as a look, or gives the look the dialog opened for this name, if it is still
+    /// there.
+    pub fn name_look(&self, name: &str) {
         let name = name.trim().to_owned();
-        let named = self.state().looks.get(i).map(|named| named.id);
-        if let Some(id) = named {
+        let id = self.state().renaming;
+        if id != 0 {
             self.change_looks(|own| own.iter_mut().filter(|own| own.id == id).for_each(|own| own.name = name.clone()));
         } else {
             // Another window of Glyph may save one too, so it is no simple count.
@@ -925,7 +950,8 @@ impl App {
         });
     }
 
-    pub fn save(self: &Arc<Self>) {
+    /// `closing`: the window is about to go, so it is not moved any more.
+    pub fn save(self: &Arc<Self>, closing: bool) {
         let Some(window) = self.window.upgrade() else { return };
         let mut state = self.state();
         state.save_due = false;
@@ -937,20 +963,32 @@ impl App {
         // What the controls have, so that a slider that is still held is not thrown back by what is read late.
         let held = unread.then(|| look(&studio, &state.font));
         let window = window.window();
-        if !window.is_minimized() && !full {
-            let (at, size) = (window.position(), window.size().to_logical(window.scale_factor()));
-            let before = state.left.window;
-            state.left.window = Some(match (window.is_maximized(), before) {
-                (true, Some(before)) => Place { maximised: true, ..before },
-                (maximised, _) => Place { x: at.x, y: at.y, width: size.width, height: size.height, maximised },
-            });
+        // A full screen and a minimised window have no place to remember, and are not to be moved.
+        let placed = !window.is_minimized() && !full;
+        if placed {
+            let now = place_of(window, state.left.window);
+            // While it is where it opened, the stored place holds: not read yet, or the window has not got it.
+            if (unread || state.unplaced) && state.opened_at.is_none_or(|opened| opened == now) {
+                if unread {
+                    state.left.window = None;
+                }
+            } else {
+                (state.left.window, state.unplaced) = (Some(now), false);
+            }
         }
         state.left.settings = state.history.now().clone();
         if let Some(held) = held {
             state.left.settings.look = held;
         }
         let saved = store::change(&path, |now| match now {
-            Some(now) if unread => state.left.late(now, &state.listed),
+            Some(now) if unread => {
+                let mut left = state.left.late(now, &state.listed);
+                // Also when it was put back to how every window starts.
+                if state.looping_chosen {
+                    left.play_once = state.left.play_once;
+                }
+                left
+            }
             now => state.left.merged(now, &state.listed),
         });
         let mut late = None;
@@ -958,9 +996,12 @@ impl App {
             state.listed.clear();
             if unread {
                 late = Some(written.settings.look != state.left.settings.look);
+                // None: the window was not moved, or not looked at, so the stored place was taken.
+                state.unplaced = state.left.window.is_none() && written.window.is_some();
                 (state.left, state.unread) = (written.clone(), false);
             }
         }
+        let move_to = if placed && !closing && std::mem::take(&mut state.unplaced) { state.left.window } else { None };
         // The next change tries again, but one message is enough.
         let said = std::mem::replace(&mut state.unsaved, saved.is_err());
         drop(state);
@@ -973,6 +1014,9 @@ impl App {
         }
         if let Some(other_look) = late {
             self.show_late(other_look);
+        }
+        if let Some(place) = move_to {
+            self.put_window(place);
         }
     }
 
@@ -990,8 +1034,14 @@ impl App {
         self.show_theme();
         self.list_fonts();
         self.read_recents();
-        let folder = self.state().folder.clone();
-        if let Ok(own) = read::<Vec<Named>>(folder.as_deref(), LOOKS, "looks") {
+        let looping = !self.state().left.play_once;
+        self.set_looping(looping);
+        let (folder, looks_unread) = {
+            let state = self.state();
+            (state.folder.clone(), state.looks_unread)
+        };
+        // Cards that came from the file at the start stay.
+        if looks_unread && let Ok(own) = read::<Vec<Named>>(folder.as_deref(), LOOKS, "looks") {
             self.state().looks = own.into_iter().chain(looks::built_in()).collect();
             self.list_looks();
         }
@@ -1003,9 +1053,30 @@ impl App {
         self.changed();
     }
 
-    /// Puts the window where it was, or as near as the screens of today allow.
-    pub fn place_window(&self) {
-        let (Some(place), Some(window)) = (self.state().left.window, self.window.upgrade()) else { return };
+    /// Puts the window where it was. If that could not be read yet, notes where it opens instead, to tell later whether
+    /// it was moved.
+    pub fn place_window(self: &Arc<Self>) {
+        let (place, unread) = {
+            let state = self.state();
+            (state.left.window, state.unread)
+        };
+        if let Some(place) = place {
+            self.put_window(place);
+        } else if unread {
+            let app = self.clone();
+            let opened = async move {
+                let Some(window) = app.window.upgrade() else { return };
+                if window.window().winit_window().await.is_ok() {
+                    app.state().opened_at = Some(place_of(window.window(), None));
+                }
+            };
+            slint::spawn_local(opened).expect("the window's thread");
+        }
+    }
+
+    /// Puts the window there, or as near as the screens of today allow.
+    fn put_window(&self, place: Place) {
+        let Some(window) = self.window.upgrade() else { return };
         window.window().set_size(LogicalSize::new(place.width.max(900.0), place.height.max(600.0)));
         window.window().set_position(PhysicalPosition::new(place.x, place.y));
         if place.maximised {
@@ -1018,7 +1089,8 @@ impl App {
                 .available_monitors()
                 .map(|m| (m.position().x, m.position().y, m.size().width as i32, m.size().height as i32))
                 .collect();
-            let (at, size) = (window.window().position(), window.window().size());
+            // Of a window that is shown, Slint learns the new size only later.
+            let (at, size) = (window.window().position(), os.inner_size());
             let now = (at.x, at.y, size.width as i32, size.height as i32);
             let (x, y, width, height) = on_screen(now, &screens);
             if (x, y, width, height) != now {
@@ -1239,6 +1311,15 @@ impl State {
     /// Whether what comes of this view of this source is of something that is not shown any more.
     fn outdated(&self, id: u64, view: u64) -> bool {
         id != self.shown || view < self.since
+    }
+}
+
+/// Where the window is, to be remembered. A maximised one keeps the place it had `before`.
+fn place_of(window: &slint::Window, before: Option<Place>) -> Place {
+    let (at, size) = (window.position(), window.size().to_logical(window.scale_factor()));
+    match (window.is_maximized(), before) {
+        (true, Some(before)) => Place { maximised: true, ..before },
+        (maximised, _) => Place { x: at.x, y: at.y, width: size.width, height: size.height, maximised },
     }
 }
 
@@ -1474,29 +1555,95 @@ mod tests {
         assert_eq!(held(), Settings::default().look, "what it starts with counts as unchanged");
         let folder = std::env::temp_dir().join(format!("glyph-late-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let stored =
-            r#"{ "theme": "Light", "settings": { "look": { "gamma": 0.7 } }, "export": { "picture": "Html" } }"#;
+        let stored = r#"{ "theme": "Light", "settings": { "look": { "gamma": 0.7 } }, "play_once": true,
+            "window": { "x": 40, "y": 60, "width": 1000.0, "height": 700.0 },
+            "export": { "picture": "Html", "png": "Large", "transparent": true } }"#;
+        let place = Place { x: 40, y: 60, width: 1000.0, height: 700.0, maximised: false };
         std::fs::write(folder.join(SETTINGS), stored).unwrap();
+        let look_named = |id, name: &str| Named { id, name: name.into(), ..Named::default() };
+        let cards = [look_named(1, "a"), look_named(2, "b"), look_named(3, "c")];
+        std::fs::write(folder.join(LOOKS), serde_json::to_vec(&cards).unwrap()).unwrap();
+        let own =
+            || app.state().looks.iter().filter(|look| look.id != 0).map(|look| look.name.clone()).collect::<Vec<_>>();
         let other = std::fs::File::create(folder.join("lock")).unwrap();
         other.lock().unwrap();
         let busy = read::<Left>(Some(&folder), SETTINGS, "settings").unwrap_err();
         assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
         (app.state().folder, app.state().unread) = (Some(folder.clone()), true);
         app.pick_theme(1);
-        app.save();
+        app.save(false);
         assert_eq!(std::fs::read_to_string(folder.join(SETTINGS)).unwrap(), stored);
+        // A video plays in a loop, and an export is confirmed, before the settings are there.
+        studio.set_looping(true);
+        app.state().file = "a.png".into();
+        let (.., chosen) = app.export_name().unwrap();
         drop(other);
         app.take(Look { contrast: 0.5, ..held() });
         // The second time, what was read must be what is written.
+        let kept = || -> Left { store::load(&folder.join(SETTINGS)).unwrap().unwrap() };
         for _ in 0..2 {
-            app.save();
-            let kept: Left = store::load(&folder.join(SETTINGS)).unwrap().unwrap();
+            app.save(false);
+            let kept = kept();
             assert_eq!((held().contrast, held().gamma), (0.5, 0.7));
             assert_eq!((kept.settings.look.contrast, kept.settings.look.gamma), (0.5, 0.7));
             assert_eq!(kept.theme, Theme::Dark);
             assert_eq!(kept.export.picture, crate::export::Format::Html);
+            assert_eq!(kept.window, Some(place), "the window was not touched");
         }
         assert!(!studio.get_can_undo(), "no way back to the defaults");
+        let at = || (window.window().position().x, window.window().position().y);
+        assert_eq!(at(), (40, 60), "the window goes where it was left");
+        assert!(!studio.get_looping(), "the video that is open stops at its end too");
+        app.export("a.png".into(), chosen);
+        let confirmed = (crate::export::Format::Png, crate::export::Size::Medium, false);
+        assert_eq!(export::ORDERED.take(), Some(confirmed));
+        studio.set_exporting(false);
+        assert!(own().is_empty(), "cards that were read at the start stay");
+
+        // As at a start that could not read them, with the window where it opens.
+        let start_again = || {
+            std::fs::write(folder.join(SETTINGS), stored).unwrap();
+            window.window().set_position(PhysicalPosition::new(5, 5));
+            let mut state = app.state();
+            (state.left, state.unread, state.looping_chosen) = (Left::default(), true, false);
+            state.opened_at = Some(place_of(window.window(), None));
+        };
+        // What the user did meanwhile stays, also what is as every window starts. Cards that could not be read come now.
+        start_again();
+        app.state().looks_unread = true;
+        window.window().set_position(PhysicalPosition::new(200, 300));
+        app.set_looping(false);
+        app.set_looping(true);
+        app.save(false);
+        assert_eq!(kept().window.map(|place| (place.x, place.y)), Some((200, 300)), "moved");
+        assert_eq!(at(), (200, 300));
+        assert!(!kept().play_once && studio.get_looping());
+        assert_eq!(own(), ["a", "b", "c"]);
+        // A window that closes is not moved any more.
+        start_again();
+        app.save(true);
+        assert_eq!((at(), kept().window), ((5, 5), Some(place)));
+        // Nor one that fills the screen, until it leaves that.
+        start_again();
+        studio.set_full(true);
+        app.save(false);
+        assert_eq!((at(), kept().window), ((5, 5), Some(place)));
+        studio.set_full(false);
+        app.save(false);
+        assert_eq!((at(), kept().window), ((40, 60), Some(place)));
+
+        // The dialog renames the look it opened for, wherever its card is by then, and none if that one is gone.
+        app.ask_name(1);
+        app.delete_look(0);
+        app.name_look("new");
+        assert_eq!(own(), ["new", "c"]);
+        app.ask_name(0);
+        app.delete_look(0);
+        app.name_look("gone");
+        assert_eq!(own(), ["c"]);
+        app.ask_name(usize::MAX);
+        app.name_look("d");
+        assert_eq!(own(), ["d", "c"]);
         app.state().folder = None;
         std::fs::remove_dir_all(&folder).unwrap();
 
