@@ -2769,8 +2769,8 @@ dependencies = [
 
 [[package]]
 name = "nuk"
-version = "2.3.0"
-source = "git+https://github.com/NoxLoveYa/native-ui-kit?tag=v2.3.0#3cb44b68e25238e63b8545b48e2c80e9dc4433b4"
+version = "2.5.0"
+source = "git+https://github.com/NoxLoveYa/native-ui-kit?tag=v2.5.0#17676daea0d2402fdbe0f811a4aeb7446e8854a4"
 dependencies = [
  "log",
  "slint",
@@ -2779,8 +2779,8 @@ dependencies = [
 
 [[package]]
 name = "nuk-build"
-version = "2.3.0"
-source = "git+https://github.com/NoxLoveYa/native-ui-kit?tag=v2.3.0#3cb44b68e25238e63b8545b48e2c80e9dc4433b4"
+version = "2.5.0"
+source = "git+https://github.com/NoxLoveYa/native-ui-kit?tag=v2.5.0#17676daea0d2402fdbe0f811a4aeb7446e8854a4"
 dependencies = [
  "slint-build",
 ]
