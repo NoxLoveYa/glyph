@@ -31,7 +31,8 @@ owner's kit `native-ui-kit` (its `docs/DESIGN.md` is the rule for the window), w
 | `docs/images/` | The pictures of the README, made with Glyph from public domain sources |
 | `installer/` | The setup: the installer window of `native-ui-kit` around Inno Setup. `app.iss` holds what is Glyph's own. `test.ps1` installs and removes a copy of it for real |
 | `ci/ffmpeg/`, `.github/workflows/ffmpeg.yml` | The `ffmpeg.exe` that ships: built from pinned sources, static, GPL-3.0 |
-| `scripts/release.ps1`, `scripts/third-party.ps1` | The files of a release; `THIRD-PARTY.md` from `about.md`, `about.toml` and the crates' own licence files |
+| `scripts/release.ps1`, `scripts/third-party.ps1` | The files of a release; `THIRD-PARTY.md` from `about.md`, `about.toml` and the crates' licence files |
+| `scripts/crate-licences/` | By crate and version, the licence text of a crate whose package carries none, with where it is from |
 
 ## Contract
 
@@ -266,6 +267,8 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 - `ci/ffmpeg/versions.env` pins every source and tool; the workflow `ffmpeg` builds them and gives `ffmpeg.exe`, its
   sources as one archive, `BUILD-INFO.txt` and the licence texts. All of FFmpeg's own decoders, demuxers, parsers and
   filters are in it, with x264, dav1d and zlib, dshow and Media Foundation; no network, nothing from the build machine.
+- The workflow runs `build.sh --download`: the sources are fetched and checked, never taken from a folder. Without it,
+  in the unpacked sources archive, `build.sh` builds the sources that lie there.
 - It is a program of its own beside `glyph.exe` and is never linked, so Glyph stays MIT or Apache 2.0. Whoever gets the
   exe must be able to get its sources: the archive is published with every release.
 - To test it: put it beside the test program as `target\debug\deps\ffmpeg.exe`, set `GLYPH_TEST_MAKER` to the full path
@@ -274,7 +277,9 @@ impl Renderer { pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self;
 ## Making a release
 
 1. The version is in `Cargo.toml` (`[workspace.package]`) and `installer/app.iss`; say in `CHANGELOG.md` what changed.
-2. After a change to the dependencies run `scripts\third-party.ps1` and commit `THIRD-PARTY.md`.
+2. After a change to the dependencies run `scripts\third-party.ps1` and commit `THIRD-PARTY.md`. It fails on a crate
+   without a licence text for its version: keep the one of its source repository in `scripts\crate-licences`, as said at
+   the top of the script.
 3. In a checkout without changes, with `gh` logged in: `scripts\release.ps1`. It takes FFmpeg from the newest run of the
    workflow `ffmpeg` that built it with the same `ci/ffmpeg` and workflow (`-Run <id>` names one;
    `gh workflow run ffmpeg --ref main` starts one, and a run keeps its files for 90 days). It leaves the setup, the zip,

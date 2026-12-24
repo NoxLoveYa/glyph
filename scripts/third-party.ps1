@@ -1,10 +1,14 @@
-# Writes THIRD-PARTY.md: about.md, every crate with the licence texts its own package carries, then the licences of
-# the kit and of the fonts.
+# Writes THIRD-PARTY.md: about.md, every crate with its licence texts, then the licences of the kit and of the fonts.
 #   scripts\third-party.ps1 [-Check]     -Check fails when the file in the repo is out of date (the release does).
 # Needs: cargo install cargo-about --locked --version 0.9.3 --features cli
 #
 # cargo-about only says which crates ship and under which licence. Its texts are not used: it passes over files named
 # like `license-mit` and files that hold several licences, and then puts a blank template where a name belongs.
+#
+# A crate's texts are those its own package carries. Where it carries none, scripts\crate-licences has one file for
+# that crate and version, `<name>-<version>.txt`: lines that say where the text is from, the first of them
+# `Source: <address>`, an empty line, and the text. Cargo's authors are not always the copyright holders, so they stand
+# in for nothing.
 param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
@@ -70,16 +74,14 @@ try {
     $ErrorActionPreference = 'Stop'
     $about = [IO.File]::ReadAllText($tmp) | ConvertFrom-Json
 
-    # The licences taken, by crate, and cargo-about's standard text of each it has one of.
+    # The licences taken, by crate.
     $taken = @{}
-    $standard = @{}
     foreach ($licence in $about.licenses) {
         foreach ($use in $licence.used_by) { $taken["$($use.crate.name) $($use.crate.version)"] += @($licence.id) }
-        if (-not $licence.source_path) { $standard[$licence.id] = $licence.text.Replace("`r`n", "`n").TrimEnd() }
     }
 
     $groups = @{}
-    $bare = @{}
+    $missing = @()
     foreach ($entry in $about.crates) {
         $crate = $entry.package
         $id = "$($crate.name) $($crate.version)"
@@ -94,17 +96,29 @@ try {
                 $text = Read-Text $file
                 # A blank template names nobody, so it is no notice.
                 if ($text -notmatch $blank) { @{ name = [IO.Path]::GetFileName($file); text = $text } }
-                elseif (-not $standard[$ids[0]]) { $standard[$ids[0]] = $text }
             })
         if (-not $texts) {
-            $by = if ($crate.authors) { "by $($crate.authors -join ', ')" } else { "from $($crate.repository)" }
-            $bare[$heading] += @("$id, $by")
-            continue
+            $kept = "scripts\crate-licences\$($crate.name)-$($crate.version).txt"
+            if (-not (Test-Path "$root\$kept")) {
+                $missing += "$kept (from $($crate.repository))"
+                continue
+            }
+            # Without its first lines the notice itself would be taken for them.
+            if ((Read-Text "$root\$kept") -notmatch '(?s)^(?=Source: https://).+?\n\n(.+)$') {
+                throw "$kept must start with lines that say where its text is from (Source: https://...), then an empty line"
+            }
+            $texts = @(@{ name = 'LICENSE'; text = $Matches[1].Trim("`n") })
         }
         # One group for the crates whose texts are the same but for their line breaks.
         $key = $heading + ($texts | ForEach-Object { ($_.text -replace '\s+', ' ') })
         if (-not $groups[$key]) { $groups[$key] = @{ heading = $heading; texts = $texts; crates = @() } }
         $groups[$key].crates += $id
+    }
+    if ($missing) {
+        throw ("These crates have no licence text in their package, and none is kept for their version. Take the " +
+            "licence file of the source repository at the commit in the package's .cargo_vcs_info.json, check who it " +
+            "names (also the headers of the sources), and keep it as said at the top of this script:`n" +
+            ($missing -join "`n"))
     }
 
     $rust = [Text.StringBuilder]::new()
@@ -122,16 +136,6 @@ try {
             if ($group.texts.Count -gt 1) { [void]$rust.Append("`n$($text.name):`n") }
             [void]$rust.Append("`n$(Format-Block $text.text)")
         }
-    }
-
-    [void]$rust.Append("`n## Rust libraries without a licence text`n`n")
-    [void]$rust.Append("The packages of these carry no licence text that names a copyright holder. Each is listed with its`n")
-    [void]$rust.Append("authors and the licence Glyph takes, and the standard text of that licence follows.`n")
-    foreach ($heading in Get-Sorted ([string[]]@($bare.Keys))) {
-        [void]$rust.Append("`n### $heading`n`n")
-        foreach ($line in Get-Sorted ([string[]]$bare[$heading])) { [void]$rust.Append("- $line`n") }
-        if (-not $standard[$heading]) { throw "There is no standard text of $heading for: $($bare[$heading] -join ', ')" }
-        [void]$rust.Append("`n$(Format-Block ($standard[$heading] -replace $blank))")
     }
 
     function Get-Folder($crate) { Split-Path ($meta.packages | Where-Object { $_.name -eq $crate }).manifest_path }
