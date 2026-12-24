@@ -1,0 +1,3 @@
+# Read by bash on Linux, and release.ps1 compares them byte for byte.
+ci/ffmpeg/* text eol=lf
+.github/workflows/ffmpeg.yml text eol=lf
