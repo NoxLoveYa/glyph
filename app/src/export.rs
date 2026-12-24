@@ -92,6 +92,9 @@ impl Choices {
 
 /// The grid to draw a file with. Whatever the size, it has the same columns and rows.
 pub fn grid(format: Format, size: Size, picture: (u32, u32), columns: u32, aspect: f32) -> Grid {
+    // The sizes below go by the columns that are drawn, or a narrow picture would be saved larger than the dialog,
+    // which has those of the drawing, says.
+    let columns = Grid::columns_for(picture, columns, aspect);
     if format == Format::Gif {
         let medium = GIF.max(columns * GIF_CELL);
         let most = match size {
@@ -120,6 +123,24 @@ pub fn pixels(format: Format, grid: Grid) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_picture_is_saved_as_the_dialog_says() {
+        let picture = (54, 1920);
+        // Square cells, as of a pixel font, and those of a usual one.
+        for aspect in [1.0, 2.0] {
+            let shown = Grid::new(picture, 400, aspect, 1000);
+            for format in [Format::Png, Format::Mp4, Format::Gif] {
+                for size in Size::ALL {
+                    // The worker has the columns that were chosen, the dialog those that are drawn.
+                    let saved = grid(format, size, picture, 400, aspect);
+                    assert_eq!(saved, grid(format, size, picture, shown.columns, aspect), "{format:?} {size:?}");
+                    assert_eq!((saved.columns, saved.rows), (shown.columns, shown.rows), "{format:?} {size:?}");
+                    assert!(pixels(format, saved).1 <= MOST, "{format:?} {size:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_size_changes_the_pixels_and_not_the_characters() {
